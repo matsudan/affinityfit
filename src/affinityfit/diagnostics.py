@@ -534,6 +534,12 @@ def _diagnose_coded(
 
     # --- A value stuck at a bound is a product of the constraint, not an estimate, so it cannot be reported.
     already = set(msgs)
+    signal_unit = float(np.ptp(signal)) or float(np.abs(signal).max())
+    units = {model.amplitude: signal_unit, model.location: cmax}
+    if model.baseline is not None:
+        units[model.baseline] = signal_unit
+    if model.receptor is not None:
+        units[model.receptor] = cmax
     for name in model.params:
         if name in (fixed_names or ()):
             continue

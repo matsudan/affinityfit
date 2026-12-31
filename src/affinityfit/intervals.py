@@ -18,7 +18,8 @@ Each strategy answers a different question about the same fitted problem.
     Resamples the data and refits, giving the distribution of the estimate without
     assuming a shape for it. This matches how errors are usually reported in this
     field, from repeated experiments. With replicate measurements the resampling is
-    over replicates; without them it falls back to resampling residuals.
+    over replicates and the limits are percentiles of the refitted values; without
+    them it falls back to resampling residuals, and each resample is studentised.
 
 Every strategy operates on a `FittedProblem`, the structural interface a fitted
 optimisation problem must offer; it names what these strategies read from that
@@ -138,17 +139,25 @@ def asymptotic_intervals(
     - No degrees of freedom. With as many parameters as points the curve passes
       through every point by construction, leaving no residual variance to estimate a
       spread from.
-    - A rank-deficient Jacobian. `pinv` discards the singular directions without
-      complaint, so a parameter the data cannot pin down would come back with a tiny
-      interval.
+    - A rank-deficient Jacobian. A pseudo-inverse discards the singular directions
+      without complaint, so a parameter the data cannot pin down would come back with a
+      tiny interval.
+
+    The covariance is inverted from the Jacobian with its columns normalised. The
+    column of a logarithmic parameter carries the unit of the signal while that of the
+    amplitude does not, so inverting `J^T J` directly loses precision, and with it part
+    of the variance, once the signal is many orders of magnitude away from 1.
     """
     dof = problem.n_points - problem.n_slots
     if dof < 1 or _jacobian_rank(jac) < problem.n_slots:
         return _undetermined(x, "asymptotic")
 
     try:
-        jtj_inv = np.linalg.pinv(jac.T @ jac)
-        stderr = np.sqrt(np.clip(np.diag(jtj_inv) * ssr / dof, 0.0, np.inf))
+        norms = np.linalg.norm(jac, axis=0)
+        norms = np.where(norms > 0.0, norms, 1.0)
+        _, singular, vt = np.linalg.svd(jac / norms, full_matrices=False)
+        covariance = (vt.T / singular**2) @ vt / np.outer(norms, norms)
+        stderr = np.sqrt(np.clip(np.diag(covariance) * ssr / dof, 0.0, np.inf))
     except np.linalg.LinAlgError:  # pragma: no cover - numerically rare
         stderr = np.full(problem.n_slots, np.nan)
     half = float(stats.t.ppf(0.975, dof)) * stderr
@@ -207,7 +216,9 @@ def profile_bounds(
         search_upper: Highest value to examine.
         log_scale: Step multiplicatively rather than additively. Use for parameters
             that must stay positive and can span orders of magnitude.
-        step: Initial additive step, used when `log_scale` is False.
+        step: Initial additive step, used when `log_scale` is False. It also sets the
+            resolution at which a crossing near zero counts as located, so it has to be
+            in the unit of the parameter.
         max_steps: Give up expanding after this many steps.
         bisect_steps: Iterations used to refine the crossing.
         on_direction_start: Called before each direction is walked. A caller that
@@ -267,7 +278,7 @@ def profile_bounds(
                     if log_scale and inside_v > 0 and outside_v > 0:
                         converged = abs(np.log(outside_v) - np.log(inside_v)) <= 1e-10
                     else:
-                        converged = abs(outside_v - inside_v) <= 1e-10 * max(abs(inside_v), 1.0)
+                        converged = abs(outside_v - inside_v) <= 1e-10 * max(abs(inside_v), step)
                     if converged:
                         break
                 return inside_v
@@ -290,25 +301,37 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
     positive_conc = all_conc[all_conc > 0]
     conc_max = float(positive_conc.max()) if positive_conc.size else 1.0
     conc_min = float(positive_conc.min()) if positive_conc.size else 1e-6
-    signal_scale = float(max(np.abs(np.concatenate([d.observed for d in problem.datasets])).max(), 1e-12))
+    signal_scale = float(np.abs(np.concatenate([d.observed for d in problem.datasets])).max()) or 1.0
 
     intervals: list[Interval] = []
     for j in range(problem.n_slots):
         param = problem.slot_param[j]
+        lower_bound, upper_bound = float(problem.lower[j]), float(problem.upper[j])
         # The search range comes from the scale of the measured data, so a diverged point estimate does not affect it.
+        # `unit` is a magnitude in the parameter's own unit, from which the smallest step is taken.
         if param == problem.model.location:
             search_lo, search_hi = conc_min / SEARCH_SPAN, conc_max * SEARCH_SPAN
+            unit = conc_max
         elif param in (problem.model.amplitude, problem.model.baseline):
             # Amplitude and baseline carry a sign, so the negative side is searched too.
             search_lo, search_hi = -signal_scale * SEARCH_SPAN, signal_scale * SEARCH_SPAN
+            unit = signal_scale
         else:
-            search_lo, search_hi = problem.lower[j], problem.upper[j]
+            search_lo, search_hi = lower_bound, upper_bound
+            if param == problem.model.receptor:
+                unit = conc_max
+            elif np.isfinite(lower_bound) and np.isfinite(upper_bound):
+                unit = upper_bound - lower_bound
+            else:
+                unit = 1.0
         # Clip at the model's own bounds, such as Vmax >= 0 for michaelis.
-        search_lo = max(search_lo, float(problem.lower[j]))
-        search_hi = min(search_hi, float(problem.upper[j]))
+        search_lo = max(search_lo, lower_bound)
+        search_hi = min(search_hi, upper_bound)
 
-        # Each step outward restarts from the previous solution, because re-solving from the optimum every time makes
-        # the inner optimisation more likely to fail. When the direction changes, reset to the optimum so that the
+        # Each step outward restarts from the solution at the last value found inside the interval, because
+        # re-solving from the optimum every time makes the inner optimisation more likely to fail. A value outside
+        # the interval is not used as a start, since its refit may have settled in a different minimum that would
+        # then carry over to every later evaluation. When the direction changes, reset to the optimum so that the
         # upper limit does not depend on the search that produced the lower one.
         state = {"x": x}
 
@@ -321,7 +344,8 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
                 return None
             if not np.isfinite(ssr_value):
                 return None
-            state["x"] = solved
+            if ssr_value <= threshold:
+                state["x"] = solved
             return ssr_value
 
         def reset_warm_start(state: dict = state, start: NDArray[np.float64] = x) -> None:
@@ -336,7 +360,7 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
             search_upper=search_hi,
             # Use the value the problem holds rather than rebuilding the test from the bounds (defined in one place).
             log_scale=problem.log_slots[j],
-            step=max(abs(float(x[j])) * 0.1, signal_scale * 1e-3),
+            step=max(abs(float(x[j])) * 0.1, unit * 1e-3),
             on_direction_start=reset_warm_start,
         )
         intervals.append(Interval(point=float(x[j]), lower=lo, upper=hi, method="profile"))
@@ -352,6 +376,51 @@ def percentile_interval(samples: NDArray[np.float64], point: float) -> Interval:
     return Interval(point=point, lower=lo, upper=hi, method="bootstrap")
 
 
+def _standard_errors(jac: NDArray[np.float64], ssr: float, dof: int) -> NDArray[np.float64] | None:
+    """Asymptotic standard errors in the coordinates of `jac`, or None when it is rank-deficient.
+
+    The columns are normalised before the inversion, so that parameters in very
+    different units do not cost the smaller ones their precision.
+    """
+    if _jacobian_rank(jac) < jac.shape[1]:
+        return None
+    norms = np.linalg.norm(jac, axis=0)
+    norms = np.where(norms > 0.0, norms, 1.0)
+    _, singular, vt = np.linalg.svd(jac / norms, full_matrices=False)
+    covariance = (vt.T / singular**2) @ vt / np.outer(norms, norms)
+    return np.sqrt(np.clip(np.diag(covariance) * ssr / dof, 0.0, np.inf))
+
+
+def _coordinates(problem: FittedProblem, x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Parameter values in the coordinates of the Jacobian: the logarithm of a logarithmic slot."""
+    return np.array([np.log10(v) if is_log else v for v, is_log in zip(x, problem.log_slots, strict=True)])
+
+
+def _studentized_interval(
+    problem: FittedProblem,
+    slot: int,
+    point: float,
+    centre: float,
+    stderr: float,
+    pivots: NDArray[np.float64],
+    refits: NDArray[np.float64],
+) -> Interval:
+    """Turn the bootstrap distribution of `(estimate - centre) / stderr` into limits on one slot.
+
+    A studentised limit beyond one of the model's bounds means that the bound is within
+    reach of the data. The distribution of the estimate then changes shape with its
+    distance from the bound, so the studentised ratio no longer stands in for it, and
+    the percentile interval of `refits`, which respects the bound, is returned instead.
+    """
+    t_low, t_high = (float(v) for v in np.percentile(pivots, [2.5, 97.5]))
+    lower, upper = centre - t_high * stderr, centre - t_low * stderr
+    if problem.log_slots[slot]:
+        lower, upper = (10.0**v if v < _LOG_PARAMETER_LIMIT else np.inf for v in (lower, upper))
+    if not (problem.lower[slot] <= lower <= upper <= problem.upper[slot] and np.isfinite(upper)):
+        return percentile_interval(refits, point)
+    return Interval(point=point, lower=float(lower), upper=float(upper), method="bootstrap")
+
+
 def bootstrap_intervals(
     problem: FittedProblem,
     x: NDArray[np.float64],
@@ -359,11 +428,31 @@ def bootstrap_intervals(
     n_boot: int,
     seed: int,
 ) -> tuple[list[Interval], int]:
-    """Percentile intervals from resampled data, plus the number of failed resamples.
+    """Intervals from resampled data, plus the number of failed resamples.
 
-    Resamples on which the fit does not converge are counted, not merely dropped.
-    Convergence is not independent of the data: the resamples that succeed are the
-    ones that were easy to fit, so discarding the rest biases the interval narrow.
+    The resampling reproduces the error of the data that were fitted.
+
+    - When every dataset has replicates, each resample perturbs the observed signal at
+      every point by the mean of as many replicate deviations, drawn with replacement
+      from that point, as there are replicates. The spread is therefore that of the mean
+      that was fitted rather than that of a single replicate. The deviations are scaled
+      by `sqrt(R / (R - 1))`, which removes the shrinkage of a resampled mean of `R`
+      values, and the limits are the 2.5th and 97.5th percentiles of the refitted
+      values.
+    - Otherwise the standardised residuals of each dataset are centred, scaled by
+      `sqrt(n / (n - p))` to remove their shrinkage by the fit, and resampled. The
+      residual variance of a titration then rests on few degrees of freedom, and a
+      percentile interval, which does not reflect the uncertainty of that variance,
+      falls short of its nominal coverage. Each resample is therefore studentised by
+      its own asymptotic standard error, in the coordinates of the optimiser (the
+      logarithm for a concentration constant), and the limits are read from the
+      distribution of that ratio. For a parameter whose studentised limits would cross
+      one of the model's bounds, the percentile interval is used instead.
+
+    Resamples on which the fit does not converge, or whose Jacobian is rank-deficient
+    so that a resample cannot be studentised, are counted, not merely dropped. The
+    resamples that succeed are the ones that were easy to fit, so discarding the rest
+    biases the interval narrow.
 
     Each resample is refit from the point estimate `x`. Along a rank-deficient
     direction that point sits on a ridge of equally good fits, so every resample
@@ -371,7 +460,8 @@ def bootstrap_intervals(
     drawn, understating the true uncertainty. This case is therefore diagnosed as
     undetermined up front, the same as in `asymptotic_intervals`.
     """
-    if problem.n_points - problem.n_slots < 1:
+    dof = problem.n_points - problem.n_slots
+    if dof < 1:
         # With no degrees of freedom the residuals are identically 0, so every resample returns the same answer.
         return _undetermined(x, "bootstrap"), 0
     if _jacobian_rank(jac) < problem.n_slots:
@@ -382,24 +472,57 @@ def bootstrap_intervals(
     # Residuals are standardised by sigma before resampling and then multiplied by the per-point sigma again. Mixing
     # the raw residuals would lose the structure of the error varying in size from point to point.
     standardized = [(d.observed - fitted[i]) * problem.point_weights[i] for i, d in enumerate(problem.datasets)]
+    ssr = float(sum(values @ values for values in standardized))
+    if ssr == 0.0:
+        # No residual scatter: every resample reproduces the estimate exactly.
+        return [Interval(point=float(v), lower=float(v), upper=float(v), method="bootstrap") for v in x], 0
+
+    inflation = np.sqrt(problem.n_points / dof)
+    pools = [(values - values.mean()) * inflation for values in standardized]
+    deviations = [None if d.replicates is None else d.replicates - d.replicates.mean(axis=0) for d in problem.datasets]
+    studentize = any(d.replicates is None for d in problem.datasets)
+    centre = _coordinates(problem, x)
+    stderr = _standard_errors(jac, ssr, dof)
+    if stderr is None:  # pragma: no cover - the rank was checked above
+        return _undetermined(x, "bootstrap"), 0
 
     samples = np.full((n_boot, problem.n_slots), np.nan)
+    pivots = np.full((n_boot, problem.n_slots), np.nan)
     failures = 0
     for b in range(n_boot):
         signals: list[NDArray[np.float64]] = []
         for i, d in enumerate(problem.datasets):
-            if d.replicates is not None:
-                pick = rng.integers(0, d.replicates.shape[0], size=d.conc.size)
-                signals.append(d.replicates[pick, np.arange(d.conc.size)])
+            spread = deviations[i]
+            if spread is not None:
+                count = spread.shape[0]
+                pick = rng.integers(0, count, size=(count, d.conc.size))
+                drawn = spread[pick, np.arange(d.conc.size)].mean(axis=0) * np.sqrt(count / (count - 1))
+                signals.append(d.observed + drawn)
             else:
-                drawn = rng.choice(standardized[i], size=d.conc.size, replace=True)
+                drawn = rng.choice(pools[i], size=d.conc.size, replace=True)
                 signals.append(fitted[i] + drawn / problem.point_weights[i])
         try:
-            samples[b] = problem.solve(x_start=x, signals=signals)[0]
+            refit, refit_ssr, refit_jac = problem.solve(x_start=x, signals=signals)
         except (RuntimeError, ValueError):
             failures += 1
+            continue
+        if studentize:
+            refit_stderr = None if refit_jac is None else _standard_errors(refit_jac, refit_ssr, dof)
+            if refit_stderr is None or not np.all(refit_stderr > 0.0):
+                failures += 1
+                continue
+            pivots[b] = (_coordinates(problem, refit) - centre) / refit_stderr
+        samples[b] = refit
 
     successes = n_boot - failures
     if successes < MIN_BOOTSTRAP_SAMPLES:
         return _undetermined(x, "bootstrap"), failures
-    return [percentile_interval(samples[:, j], float(x[j])) for j in range(problem.n_slots)], failures
+    if not studentize:
+        return [percentile_interval(samples[:, j], float(x[j])) for j in range(problem.n_slots)], failures
+    finished = np.all(np.isfinite(pivots), axis=1)
+    return [
+        _studentized_interval(
+            problem, j, float(x[j]), float(centre[j]), float(stderr[j]), pivots[finished, j], samples[finished, j]
+        )
+        for j in range(problem.n_slots)
+    ], failures
