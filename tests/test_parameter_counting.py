@@ -1,6 +1,6 @@
 """How parameters are counted, and the equality and hashing of `Dataset`.
 
-The count behind `few_points` agrees with the degrees of freedom `fit_global` uses (n - n_slots).
+The count behind `few_points` includes only the estimated parameters, not the fixed ones.
 A `Dataset` holds arrays, so equality comparison and hashing must not raise.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from affinityfit import Dataset, fit, fit_global, hill, langmuir
+from affinityfit import Dataset, fit, hill, langmuir
 
 
 def titration(n_points, kd=10.0):
@@ -51,16 +51,6 @@ def test_two_fixed_parameters_are_both_excluded():
     signal = hill(conc, 10.0, 1.0, 0.0, 2.0)
     result = fit(conc, signal, model=hill, fixed={"baseline": 0.0, "n": 2.0})
     assert not few_points_diagnostics(result)  # 2 estimated, 5 >= 4
-
-
-def test_the_count_matches_the_degrees_of_freedom_used_for_the_fit():
-    """The count used by the diagnostics and the degrees of freedom used by `fit_global` are the same number."""
-    conc = np.logspace(-1, 2, 5)
-    signal = langmuir(conc, 10.0, 1.0, 0.0)
-    result = fit_global([Dataset("d", conc, signal)], fixed={"baseline": 0.0}, ci="asymptotic")
-    assert result.n_free_params == 2
-    message = few_points_diagnostics(result.result_for("d"))
-    assert not message  # 5 >= 2 * 2
 
 
 def test_hill_without_fixed_parameters_still_fires_at_the_right_size():

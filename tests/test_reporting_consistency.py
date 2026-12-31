@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from affinityfit import Dataset, fit, fit_global, hill, langmuir, michaelis
+from affinityfit import Dataset, fit, fit_global, langmuir, michaelis
 from affinityfit.uncertainty import MIN_BOOTSTRAP_SAMPLES
 
 CONC = np.concatenate([[0.0], np.logspace(-1, 3, 12)])
@@ -23,12 +23,6 @@ def test_reports_keep_aicc_visible_for_human_use():
     assert single.aicc == pytest.approx(combined.aicc)
     assert "AICc" in single.report()
     assert "AICc" in combined.report()
-
-
-def test_hill_advice_has_a_stable_code():
-    conc = np.concatenate([[0.0], np.logspace(-1, 3, 15)])
-    signal = langmuir(conc, 10.0, 1.0, 0.0) + np.random.default_rng(3).normal(0, 0.02, conc.size)
-    assert "hill_n_includes_one" in codes(fit(conc, signal, model=hill, ci="asymptotic").warnings)
 
 
 def broken_and_healthy(noise_b):

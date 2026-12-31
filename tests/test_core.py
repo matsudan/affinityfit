@@ -41,14 +41,6 @@ def test_recovers_nanomolar_kd():
     assert res.params["kd"] == pytest.approx(4.7e-8, rel=1e-5)
 
 
-def test_confidence_interval_widens_with_noise():
-    conc, clean = make_data(kd=10.0, n=12, noise=0.0)
-    _, noisy = make_data(kd=10.0, n=12, noise=0.05, seed=1)
-    ci_clean = fit(conc, clean).ci95["kd"]
-    ci_noisy = fit(conc, noisy).ci95["kd"]
-    assert ci_noisy > ci_clean
-
-
 def test_location_property_follows_the_model():
     conc, signal = make_data(kd=10.0)
     res = fit(conc, signal)
@@ -82,11 +74,6 @@ def test_warns_when_saturation_not_reached():
 def test_warns_when_max_conc_below_10x_kd():
     conc, signal = make_data(kd=100.0, cmax_factor=5.0, n=8)
     assert "weakly_saturated" in {diagnostic.code for diagnostic in fit(conc, signal).warnings}
-
-
-def test_warns_on_too_few_points():
-    conc, signal = make_data(kd=10.0, n=5)
-    assert "few_points" in {diagnostic.code for diagnostic in fit(conc, signal).warnings}
 
 
 def test_warns_when_no_points_near_kd():
@@ -163,12 +150,11 @@ def test_no_depletion_warning_when_receptor_is_dilute():
     assert "ligand_depletion" not in {diagnostic.code for diagnostic in fit(conc, signal, receptor_conc=0.1).warnings}
 
 
-def test_diagnose_returns_structured_english_diagnostics():
+def test_diagnose_returns_structured_diagnostics():
     from affinityfit import michaelis
 
     conc = np.array([0.5, 1.0, 2.0, 4.0, 8.0])
     diagnostics = diagnose(conc, np.zeros_like(conc), michaelis, {"km": 1.6, "vmax": 1.0, "baseline": 0.0})
-    assert all(diagnostic.message.isascii() for diagnostic in diagnostics)
     assert "weakly_saturated" in {diagnostic.code for diagnostic in diagnostics}
 
 

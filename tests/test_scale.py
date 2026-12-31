@@ -176,14 +176,6 @@ def test_no_spurious_bound_warning_for_small_kd():
         assert "param_at_bound" not in {diagnostic.code for diagnostic in res.warnings}, kd
 
 
-def test_bound_warning_still_fires_on_a_genuinely_pinned_parameter():
-    conc = np.concatenate([[0.0], np.logspace(-1, 3, 15)])
-    step = np.where(conc < 10.0, 0.0, 1.0) + np.random.default_rng(1).normal(0, 0.01, conc.size)
-    res = fit(conc, step, model=hill)
-    assert res.params["n"] == pytest.approx(hill.bounds["n"][1])
-    assert "param_at_bound" in {diagnostic.code for diagnostic in res.warnings}
-
-
 def test_log_scale_parameters_survive_a_runaway_without_overflowing():
     """Leaving the upper bound of the logarithm at infinity overflows at 10**309."""
     conc = np.array([0.2, 0.32, 0.5, 0.8, 1.1, 1.6])

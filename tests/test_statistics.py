@@ -32,10 +32,20 @@ def test_fit_result_carries_all_four_statistics_when_the_checks_apply():
 
 
 def test_statistic_values_match_the_diagnostic_code():
-    conc, signal = cooperative(n=3.0)
-    res = fit(conc, signal, model=langmuir)
-    assert "residual_structure" in {diagnostic.code for diagnostic in res.warnings}
-    assert {s.name for s in res.statistics} >= {"residual_runs", "residual_autocorrelation"}
+    """The residual-structure warning is emitted exactly when a reported statistic crosses its alpha."""
+    verdicts = set()
+    for n in (1.0, 1.3, 3.0):
+        for seed in range(10):
+            conc, signal = cooperative(n=n, seed=seed)
+            res = fit(conc, signal, model=langmuir, ci="asymptotic")
+            reported = {s.name: s for s in res.statistics}
+            runs, autocorr = reported["residual_runs"], reported["residual_autocorrelation"]
+            assert runs.p_value is not None
+            crossed = runs.p_value < runs.alpha or autocorr.statistic > autocorr.alpha
+            emitted = "residual_structure" in {diagnostic.code for diagnostic in res.warnings}
+            assert emitted == crossed, (n, seed)
+            verdicts.add(emitted)
+    assert verdicts == {True, False}
 
 
 def test_residual_runs_p_value_is_the_one_sided_lower_tail():

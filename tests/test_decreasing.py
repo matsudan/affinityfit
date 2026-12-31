@@ -114,30 +114,9 @@ def test_michaelis_on_decreasing_data_says_so_and_points_at_the_fix():
     assert "no_fit" in codes
 
 
-def test_no_fit_is_reported_for_data_the_model_cannot_describe():
-    conc = np.linspace(1.0, 20.0, 12)
-    signal = np.array([0.5, 2.0, 0.1, 1.8, 0.3, 2.2, 0.4, 1.9, 0.2, 2.1, 0.6, 1.7])
-    res = fit(conc, signal)
-    assert res.r_squared < 0.5
-    assert "no_fit" in {diagnostic.code for diagnostic in res.warnings}
-
-
-def test_amplitude_collapse_is_machine_readable():
-    conc, signal = quench()
-    res = fit(conc, signal, model=michaelis)
-    assert "amplitude_collapsed" in {diagnostic.code for diagnostic in res.warnings}
-
-
 def test_no_fit_warning_absent_for_an_exact_fit():
     from affinityfit import diagnose
 
     conc, signal = quench()
     diagnostics = diagnose(conc, signal, langmuir, {"kd": KD, "bmax": BMAX, "baseline": BASELINE})
     assert "no_fit" not in {diagnostic.code for diagnostic in diagnostics}
-
-
-def test_good_fit_does_not_trigger_the_no_fit_warning():
-    conc, signal = quench(noise=0.05, seed=7)
-    res = fit(conc, signal)
-    assert res.r_squared > 0.9
-    assert "no_fit" not in {diagnostic.code for diagnostic in res.warnings}

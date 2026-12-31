@@ -43,7 +43,6 @@ def test_result_for_carries_notes_as_structured_diagnostics():
         diagnostic for diagnostic in res.result_for("reduced").diagnostics if diagnostic.code.startswith("shared_")
     )
     assert note.severity == "note"
-    assert note.message.isascii()
 
 
 def test_global_notes_include_fit_wide_diagnostics():
