@@ -794,18 +794,11 @@ def _collect_diagnostics(
         else:
             fit_diagnostics.append(_diagnostic(DiagnosticCode.BOOTSTRAP_FAILURES, "warning"))
 
-    # Suppress the remarks whose premise changes under sharing or fixing, so the advice does not contradict itself.
-    suppressed: set[DiagnosticCode] = set()
-    if problem.model.amplitude in shared:
-        suppressed |= {DiagnosticCode.NOT_SATURATED, DiagnosticCode.WEAKLY_SATURATED}
-    if problem.model.baseline is not None and problem.model.baseline in fixed:
-        suppressed.add(DiagnosticCode.NO_LOW_CONC)
-
+    diagnosed_per: dict[str, tuple[DiagnosticCode, ...]] = {}
     for evaluation in evaluations:
         dataset = evaluation.dataset
-        codes: set[DiagnosticCode] = set()
         dataset_stats: list[Statistic] = []
-        diagnosed = _diagnose_coded(
+        diagnosed_per[dataset.name] = _diagnose_coded(
             dataset.conc,
             dataset.observed,
             problem.model,
@@ -817,22 +810,41 @@ def _collect_diagnostics(
             dataset_stats,
             evaluation.fitted,
         )
-        for code in diagnosed:
-            if code not in suppressed:
-                codes.add(code)
-                per_diagnostics[dataset.name].append(_diagnostic(code, "warning"))
         per_statistics[dataset.name] = dataset_stats
+
+    def broken(codes: Iterable[DiagnosticCode]) -> bool:
+        return bool(set(codes) & {DiagnosticCode.NO_FIT, DiagnosticCode.AMPLITUDE_COLLAPSED})
+
+    # A shared amplitude identifies the locations of unsaturated datasets only when some dataset sharing it reaches
+    # its own half-saturation concentration, so that its curvature pins the plateau. Datasets that all stop short of
+    # it constrain no more than the ratio of amplitude to location, together as well as apart.
+    amplitude = problem.model.amplitude
+    amplitude_fixed = amplitude in fixed
+    anchored = amplitude in shared and any(
+        float(evaluation.dataset.conc.max()) >= evaluation.params[problem.model.location]
+        and not broken(diagnosed_per[evaluation.dataset.name])
+        for evaluation in evaluations
+    )
+
+    # Suppress the remarks whose premise changes under sharing or fixing, so the advice does not contradict itself.
+    suppressed: set[DiagnosticCode] = set()
+    if anchored or amplitude_fixed:
+        suppressed |= {DiagnosticCode.NOT_SATURATED, DiagnosticCode.WEAKLY_SATURATED}
+    if problem.model.baseline is not None and problem.model.baseline in fixed:
+        suppressed.add(DiagnosticCode.NO_LOW_CONC)
+
+    for evaluation in evaluations:
+        name = evaluation.dataset.name
+        diagnosed = diagnosed_per[name]
+        per_diagnostics[name].extend(_diagnostic(code, "warning") for code in diagnosed if code not in suppressed)
 
         unsaturated = DiagnosticCode.NOT_SATURATED in diagnosed
         # When the fit itself is broken, sharing cannot be credited with making the estimate possible; pairing that
         # with a warning that the location value is meaningless would be contradictory advice.
-        broken = bool(codes & {DiagnosticCode.NO_FIT, DiagnosticCode.AMPLITUDE_COLLAPSED})
-        if unsaturated and problem.model.amplitude in shared and not broken:
-            per_diagnostics[dataset.name].append(
-                _diagnostic(DiagnosticCode.SHARED_AMPLITUDE_IDENTIFIES_LOCATION, "note")
-            )
-        elif unsaturated and problem.model.amplitude not in shared and len(problem.datasets) > 1:
-            per_diagnostics[dataset.name].append(_diagnostic(DiagnosticCode.UNSHARED_AMPLITUDE, "warning"))
+        if unsaturated and anchored and not broken(diagnosed):
+            per_diagnostics[name].append(_diagnostic(DiagnosticCode.SHARED_AMPLITUDE_IDENTIFIES_LOCATION, "note"))
+        elif unsaturated and amplitude not in shared and not amplitude_fixed and len(problem.datasets) > 1:
+            per_diagnostics[name].append(_diagnostic(DiagnosticCode.UNSHARED_AMPLITUDE, "warning"))
 
     return (
         tuple(fit_diagnostics),

@@ -15,7 +15,7 @@ from typing import cast
 import numpy as np
 import pytest
 
-from affinityfit import Dataset, diagnose, fit_global, langmuir
+from affinityfit import Dataset, diagnose, fit, fit_global, langmuir
 
 # Measured range for a two-state titration where one form saturates and the other does not.
 L_TWO_STATE = np.array([0.2, 0.32, 0.5, 0.8, 1.1, 1.6])
@@ -147,6 +147,39 @@ def test_actionable_advice_survives_suppression():
 def test_warns_and_suggests_sharing_when_bmax_is_free():
     res = fit_global(two_state_datasets(), fixed={"baseline": 0.0})
     assert "unshared_amplitude" in {diagnostic.code for diagnostic in res.warnings}
+
+
+def far_short_of_saturation(noise=0.002, seed=0):
+    """Two titrations that stop at a tenth of Kd or less, so that neither reaches half saturation."""
+    conc = np.array([0.0, 0.1, 0.2, 0.5, 1, 2, 3, 5])
+    rng = np.random.default_rng(seed)
+    return [
+        Dataset(name, conc, sat(conc, kd, IMAX) + rng.normal(0, noise, conc.size))
+        for name, kd in (("a", 50.0), ("b", 80.0))
+    ]
+
+
+def test_sharing_between_unsaturated_datasets_identifies_nothing():
+    """Curves that all stop short of half saturation fix only the ratio of amplitude to location, shared or not."""
+    res = fit_global(far_short_of_saturation(), shared=["bmax"])
+    for name in res.names:
+        codes = {diagnostic.code for diagnostic in res.diagnostics_per[name]}
+        assert "not_saturated" in codes
+        assert "shared_amplitude_identifies_location" not in codes
+        assert not res.intervals[name]["kd"].bounded
+
+
+def test_a_fixed_amplitude_identifies_an_unsaturated_location():
+    """With the amplitude held at a known value, a curve that never saturates still determines its location."""
+    datasets = far_short_of_saturation()
+    res = fit_global(datasets, fixed={"bmax": IMAX})
+    single = fit(datasets[0].conc, datasets[0].observed, fixed={"bmax": IMAX})
+    for codes, interval in [
+        *(({d.code for d in res.diagnostics_per[name]}, res.intervals[name]["kd"]) for name in res.names),
+        ({d.code for d in single.diagnostics}, single.intervals["kd"]),
+    ]:
+        assert not codes & {"not_saturated", "weakly_saturated", "unshared_amplitude"}
+        assert interval.bounded
 
 
 def test_aicc_prefers_sharing_when_bmax_is_truly_common():

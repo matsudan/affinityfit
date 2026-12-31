@@ -309,8 +309,11 @@ are detected automatically; branch on `Diagnostic.code`.
 | Amplitude shared in a global fit rescues an unsaturated dataset | Sharing rendered an otherwise unidentifiable estimate identifiable; not a problem | `SHARED_AMPLITUDE_IDENTIFIES_LOCATION` |
 | Amplitude free in a global fit with an unsaturated dataset | Consider sharing the amplitude if the maximum signal is common across datasets | `UNSHARED_AMPLITUDE` |
 
-- In a global fit, sharing the amplitude suppresses `NOT_SATURATED` and
-  `WEAKLY_SATURATED`, and fixing the baseline suppresses `NO_LOW_CONC`.
+- Fixing the amplitude, or sharing it in a global fit with a dataset whose highest
+  concentration reaches its *K*<sub>d</sub>, suppresses `NOT_SATURATED` and
+  `WEAKLY_SATURATED`. Datasets that all stop short of *K*<sub>d</sub> keep the warning,
+  since sharing then constrains only the ratio of amplitude to *K*<sub>d</sub>. Fixing
+  the baseline suppresses `NO_LOW_CONC`.
 - When a confidence interval cannot be computed, it is reported as undetermined with the
   reason; no value is substituted. The point estimate is still returned.
 - `ki_from_ic50` raises a `UserWarning` instead of a diagnostic.
