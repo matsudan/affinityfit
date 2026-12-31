@@ -557,7 +557,7 @@ def test_depletion_with_a_cooperativity_model_reports_the_exponent_as_unusable()
 
     Reporting only the inflated Kd would leave the cooperativity reading standing, and
     naming `tight_binding` alone is a dead end because it has no exponent, so the advice
-    has to send the measurement back to a dilute receptor.
+    states that the Hill coefficient does not measure cooperativity under depletion.
     """
     kd, rt = 1.0, 5.0
     conc = np.logspace(-1, 2, 10)
@@ -566,6 +566,18 @@ def test_depletion_with_a_cooperativity_model_reports_the_exponent_as_unusable()
 
     depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
     assert len(depletion) == 1, res.warnings
+    assert "Hill coefficient" in depletion[0].message
+
+
+def test_depletion_in_a_displacement_fit_points_to_the_ki_correction():
+    """A displacement curve cannot be refitted with `tight_binding`, so the advice names the correction that applies."""
+    conc = np.logspace(-1, 3, 12)
+    response = ic50(conc, 20.0, -100.0, 100.0, 1.0) + np.random.default_rng(0).normal(0.0, 1.0, conc.size)
+    res = fit(conc, response, model=ic50, receptor_conc=3.45)
+
+    depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
+    assert len(depletion) == 1, res.warnings
+    assert "ki_from_ic50" in depletion[0].message
 
 
 def test_an_unchecked_receptor_concentration_is_stated_where_it_bites():
