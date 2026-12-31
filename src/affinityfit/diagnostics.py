@@ -45,17 +45,22 @@ class Statistic:
               (always 1, with no variability to test). `statistic` is the number
               of residuals; `p_value` is the two-sided exact probability, under
               independent coin-flip signs, of every one of them agreeing.
-            - "residual_autocorrelation": Lag-1 autocorrelation of the residuals.
-              `p_value` is None; this is judged against a fixed threshold (0.3)
-              rather than a null distribution.
+            - "residual_autocorrelation": Lag-1 autocorrelation of the residuals,
+              divided by sigma when the fit was weighted. `p_value` is None; this
+              is judged against a fixed threshold (0.3) rather than a null
+              distribution.
             - "heteroscedasticity": Spearman correlation between the fitted values
               and the absolute residuals. `statistic` is the correlation
               coefficient; `p_value` is one-sided for the residuals growing with
-              the fitted value specifically (near 1 when they shrink instead).
+              the fitted value specifically (near 1 when they shrink instead). It
+              is the share of 20000 coefficients, simulated with a fixed seed from
+              homoscedastic Gaussian errors passed through the fit linearised at
+              the estimate, that reach the observed one.
             - "model_vs_constant": F-test of the fitted model against a model with
-              no free parameters beyond the mean. `statistic` is the F-statistic;
-              `p_value` is the upper-tail probability (large when the model does
-              not explain the data better than its own mean would).
+              no free parameters beyond the mean, both weighted by sigma when the
+              fit was. `statistic` is the F-statistic; `p_value` is the upper-tail
+              probability (large when the model does not explain the data better
+              than its own mean would).
         statistic: The test statistic, in the units described above.
         p_value: One or two-sided p-value as described above, or None when the
             check has no null distribution to draw one from.
@@ -169,6 +174,7 @@ def _residual_structure(
     params: Mapping[str, float],
     stats_out: list[Statistic] | None = None,
     fitted: NDArray[np.float64] | None = None,
+    weights: NDArray[np.float64] | None = None,
 ) -> list[DiagnosticCode]:
     """Test whether the residuals are systematically arranged along the curve.
 
@@ -180,6 +186,9 @@ def _residual_structure(
       deviation is systematic. When every residual shares one sign the runs count is
       degenerate (always 1), so an exact sign test is used in its place instead.
     - Lag-1 autocorrelation of the residuals, which is the more sensitive of the two.
+      With `weights` (the reciprocal of sigma) the residuals are multiplied by them
+      first, as in the fit. Otherwise the noisiest stretch of the curve, where
+      neighbouring residuals are largest, would dominate the coefficient.
 
     Either one firing is enough, so that the sign pattern can be reported alongside a
     verdict that rests mainly on the autocorrelation.
@@ -196,6 +205,7 @@ def _residual_structure(
     residuals = signal[order] - predicted
     if residuals.size < 8:
         return []
+    standardised = residuals if weights is None else residuals * weights[order]
 
     scale = max(
         float(signal.max() - signal.min()),
@@ -232,7 +242,7 @@ def _residual_structure(
     # One-sided: only a deficit of runs (z very negative) is evidence of systematic structure.
     p_runs = float(stats.norm.cdf(z))
 
-    centered = residuals - residuals.mean()
+    centered = standardised - standardised.mean()
     denominator = float(centered @ centered)
     autocorr = float(centered[:-1] @ centered[1:]) / denominator if denominator > 0 else 0.0
 
@@ -263,6 +273,7 @@ def _no_fit(
     n_estimated: int,
     stats_out: list[Statistic] | None = None,
     fitted: NDArray[np.float64] | None = None,
+    weights: NDArray[np.float64] | None = None,
 ) -> list[DiagnosticCode]:
     """Test whether the fitted model explains the data better than its own mean would.
 
@@ -274,6 +285,10 @@ def _no_fit(
     question instead: does the fitted shape explain the scatter significantly better
     than no shape at all, at the 1% level chosen to match `_heteroscedastic`.
 
+    With `weights` (the reciprocal of sigma) both sums of squares are weighted as in
+    the fit, and the constant model is the weighted mean. The F statistic assumes
+    errors of equal size, which only the weighted residuals have.
+
     The statistic behind the verdict is appended to `stats_out` if given, whether or
     not it ends up warranting a message.
     """
@@ -283,8 +298,10 @@ def _no_fit(
         return []
     if fitted is None:
         fitted = model(conc, *model.ordered(params))
-    ss_res = float(np.sum((signal - fitted) ** 2))
-    ss_tot = float(np.sum((signal - signal.mean()) ** 2))
+    squared_weights = np.ones_like(signal) if weights is None else weights**2
+    centre = float(np.sum(squared_weights * signal) / np.sum(squared_weights))
+    ss_res = float(np.sum(squared_weights * (signal - fitted) ** 2))
+    ss_tot = float(np.sum(squared_weights * (signal - centre) ** 2))
     if ss_tot <= 0:
         # Every measurement is identical, so the constant model already explains all of it exactly. Anything
         # the fit adds on top is noise it invented, and there is no variance left to run an F-test against.
@@ -306,6 +323,65 @@ def _no_fit(
     return [DiagnosticCode.NO_FIT]
 
 
+def _spearman_against(values: NDArray[np.float64], samples: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Spearman coefficient between `values` and each row of `samples`, with ties given average ranks."""
+    x = stats.rankdata(values)
+    x = x - x.mean()
+    y = stats.rankdata(samples, axis=1)
+    y = y - y.mean(axis=1, keepdims=True)
+    norm = np.sqrt(np.sum(y**2, axis=1) * float(x @ x))
+    return np.divide(y @ x, norm, out=np.zeros(samples.shape[0]), where=norm > 0)
+
+
+def _residual_projector(
+    conc: NDArray[np.float64],
+    model: Model,
+    params: Mapping[str, float],
+    fixed_names: tuple[str, ...],
+    units: Mapping[str, float],
+) -> NDArray[np.float64]:
+    """The projection `I - H` that takes errors to residuals, for the fit linearised at `params`.
+
+    `H` is the hat matrix of the Jacobian of the free parameters, taken by central
+    differences: one-sided at a bound, relative for a logarithmic parameter, and
+    otherwise scaled by the larger of the value and its entry in `units`.
+    """
+    columns = []
+    for name in model.params:
+        if name in fixed_names:
+            continue
+        value = float(params[name])
+        if model.is_log_scale(name):
+            low, high = value / (1.0 + 1e-6), value * (1.0 + 1e-6)
+        else:
+            step = 1e-6 * max(abs(value), abs(units.get(name, 0.0))) or 1e-6
+            low, high = value - step, value + step
+        low, high = max(low, model.lower(name)), min(high, model.upper(name))
+        if high <= low:
+            continue
+        columns.append(
+            (model(conc, *model.ordered({**params, name: high})) - model(conc, *model.ordered({**params, name: low})))
+            / (high - low)
+        )
+    identity = np.eye(conc.size)
+    if not columns:
+        return identity
+    jac = np.column_stack(columns)
+    norms = np.linalg.norm(jac, axis=0)
+    jac = jac[:, norms > 0] / norms[norms > 0]
+    if jac.shape[1] == 0:
+        return identity
+    basis, singular, _ = np.linalg.svd(jac, full_matrices=False)
+    basis = basis[:, singular > 1e-8]
+    return identity - basis @ basis.T
+
+
+# Draws from which the null distribution of the heteroscedasticity statistic is simulated. The seed is fixed so that
+# a diagnosis can be reproduced; 20000 draws put the standard error of a p-value near 0.01 at 0.0007.
+_HETEROSCEDASTICITY_DRAWS = 20_000
+_HETEROSCEDASTICITY_SEED = 0
+
+
 def _heteroscedastic(
     conc: NDArray[np.float64],
     signal: NDArray[np.float64],
@@ -313,6 +389,8 @@ def _heteroscedastic(
     params: Mapping[str, float],
     stats_out: list[Statistic] | None = None,
     fitted: NDArray[np.float64] | None = None,
+    fixed_names: tuple[str, ...] = (),
+    units: Mapping[str, float] | None = None,
 ) -> list[DiagnosticCode]:
     """Test whether the size of the residuals grows with the fitted value.
 
@@ -322,10 +400,14 @@ def _heteroscedastic(
     such data without weights costs precision and, when the half-saturation constant
     sits near the top of the measured range, produces intervals that are too narrow.
 
-    Spearman correlation between the absolute residuals and the fitted values, tested
-    one-sided at the 1% level. The stricter level keeps the false-alarm rate near that
-    of the other checks; at 5% it would fire on one clean fit in twenty, which would
-    make the advice easy to dismiss.
+    The statistic is the Spearman correlation between the absolute residuals and the
+    fitted values, tested one-sided at the 1% level. The residuals of a fit are not an
+    independent sample: they are correlated, and those at points that pin a parameter
+    are smaller than the rest. The reference distribution is therefore simulated, by
+    passing homoscedastic Gaussian errors through the projection that the fit
+    linearised at the estimate applies to them. Against the distribution for
+    independent pairs, the test would fire on too many clean fits at the sizes of a
+    titration.
 
     The statistic behind the verdict is appended to `stats_out` if given, whether or
     not it ends up warranting a message, so that a caller can apply its own
@@ -340,11 +422,19 @@ def _heteroscedastic(
     if np.allclose(residuals, 0.0) or np.ptp(fitted) == 0:
         return []
 
-    rho, p_two_sided = stats.spearmanr(fitted, residuals)
-    if not np.isfinite(rho):
-        return []
+    rho = float(_spearman_against(fitted, residuals[None, :])[0])
+    projector = _residual_projector(conc, model, params, fixed_names, units or {})
+    rng = np.random.default_rng(_HETEROSCEDASTICITY_SEED)
+    exceed = 0
+    remaining = _HETEROSCEDASTICITY_DRAWS
+    while remaining > 0:
+        # Drawn in blocks so that the memory needed does not grow with the number of points times the draws.
+        block = min(remaining, 2000)
+        null = _spearman_against(fitted, np.abs(rng.standard_normal((block, conc.size)) @ projector))
+        exceed += int(np.count_nonzero(null >= rho - 1e-12))
+        remaining -= block
     # One-sided: only growing with the fitted value (rho > 0) is the failure mode weighting addresses.
-    p_one_sided = p_two_sided / 2.0 if rho > 0 else 1.0 - p_two_sided / 2.0
+    p_one_sided = (1 + exceed) / (1 + _HETEROSCEDASTICITY_DRAWS)
     if stats_out is not None:
         stats_out.append(
             Statistic(
@@ -370,6 +460,7 @@ def _diagnose_coded(
     weighted: bool = False,
     stats_out: list[Statistic] | None = None,
     fitted: NDArray[np.float64] | None = None,
+    sigma: NDArray[np.float64] | None = None,
 ) -> tuple[DiagnosticCode, ...]:
     """Return the diagnostic codes that apply.
 
@@ -396,8 +487,14 @@ def _diagnose_coded(
             whether or not they end up warranting a message. See `Statistic`.
         fitted: Precomputed model values at `conc`. The model is evaluated once when
             these values are omitted.
+        sigma: Per-point standard deviations the fit was weighted by. The F-test
+            against a constant and the lag-1 autocorrelation of the residuals are
+            then computed on the residuals divided by sigma, and `weighted` is
+            implied.
     """
     loc = float(params[model.location])
+    weights = None if sigma is None else 1.0 / np.asarray(sigma, dtype=float)
+    weighted = weighted or weights is not None
 
     msgs: list[DiagnosticCode] = []
     cmax = float(conc.max())
@@ -417,24 +514,26 @@ def _diagnose_coded(
     if spread > 0 and abs(amplitude) <= 0.01 * spread:
         msgs.append(DiagnosticCode.AMPLITUDE_COLLAPSED)
 
-    msgs.extend(_no_fit(conc, signal, model, params, n_estimated, stats_out, fitted))
-
-    # --- Whether the residuals have systematic structure. Even with a high coefficient of determination, a
-    # biased sign pattern means the shape of the model does not match the mechanism.
-    msgs.extend(_residual_structure(conc, signal, model, params, stats_out, fitted))
-
-    # --- If the size of the error differs from point to point, say that weights should be supplied.
-    if not weighted:
-        msgs.extend(_heteroscedastic(conc, signal, model, params, stats_out, fitted))
-
-    # --- A value stuck at a bound is a product of the constraint, not an estimate, so it cannot be reported.
-    already = set(msgs)
+    # A magnitude in the unit of each parameter, taken from the data, for the checks that need one.
     signal_unit = float(np.ptp(signal)) or float(np.abs(signal).max())
     units = {model.amplitude: signal_unit, model.location: cmax}
     if model.baseline is not None:
         units[model.baseline] = signal_unit
     if model.receptor is not None:
         units[model.receptor] = cmax
+
+    msgs.extend(_no_fit(conc, signal, model, params, n_estimated, stats_out, fitted, weights))
+
+    # --- Whether the residuals have systematic structure. Even with a high coefficient of determination, a
+    # biased sign pattern means the shape of the model does not match the mechanism.
+    msgs.extend(_residual_structure(conc, signal, model, params, stats_out, fitted, weights))
+
+    # --- If the size of the error differs from point to point, say that weights should be supplied.
+    if not weighted:
+        msgs.extend(_heteroscedastic(conc, signal, model, params, stats_out, fitted, tuple(fixed_names or ()), units))
+
+    # --- A value stuck at a bound is a product of the constraint, not an estimate, so it cannot be reported.
+    already = set(msgs)
     for name in model.params:
         if name in (fixed_names or ()):
             continue

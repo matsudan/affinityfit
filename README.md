@@ -299,7 +299,7 @@ are detected automatically; branch on `Diagnostic.code`.
 | The confidence interval of the Hill coefficient *n* contains 1 | Cooperativity cannot be claimed | `HILL_N_INCLUDES_ONE` |
 | Hill coefficient *n* significantly > 1 | Positive cooperativity is one reading, but depletion, self-association, and a pre-equilibrium reading give the same shape | `HILL_N_ABOVE_ONE` |
 | Hill coefficient *n* significantly < 1 | Negative cooperativity, heterogeneous sites, or a heterogeneous sample | `HILL_N_BELOW_ONE` |
-| Positive rank association between absolute residuals and fitted values (one-sided Spearman test, *P* < 0.01) | Heteroscedastic error; omitting `sigma` narrows the interval. Needs at least eight points, and is not checked once `sigma` is supplied | `HETEROSCEDASTIC` |
+| Positive rank association between absolute residuals and fitted values (one-sided Spearman test against a reference simulated through the fit, *P* < 0.01) | Heteroscedastic error; omitting `sigma` narrows the interval. Needs at least eight points, and is not checked once `sigma` is supplied | `HETEROSCEDASTIC` |
 | Zero degrees of freedom (points ≤ parameters) | No residual variance is available to estimate uncertainty; no confidence interval can be calculated | `NO_DEGREES_OF_FREEDOM` |
 | Rank-deficient Jacobian | Parameters cannot be distinguished, so the values are not uniquely determined; more concentrations are needed | `RANK_DEFICIENT_JACOBIAN` |
 | One side of a confidence interval is undetermined | The point estimate should not be reported; sharing or a wider measured range is needed. The Hill coefficient is excluded, the `HILL_N_*` codes covering it instead | `LIMIT_UNDETERMINED` |
@@ -331,11 +331,11 @@ for s in res.statistics:
 
 | Name | Test | Raises |
 |---|---|---|
-| `model_vs_constant` | F-test against a constant | `NO_FIT` at *P* ≥ 0.01 |
+| `model_vs_constant` | F-test against a constant, weighted by `sigma` when it is given | `NO_FIT` at *P* ≥ 0.01 |
 | `residual_runs` | One-sided runs test (Wald–Wolfowitz) | `RESIDUAL_STRUCTURE` at *P* < 0.025 |
 | `residual_sign_test` | Exact two-sided sign test, replacing `residual_runs` when every residual shares a sign | `RESIDUAL_STRUCTURE` regardless of *P* |
-| `residual_autocorrelation` | Lag-1 autocorrelation (`p_value` is `None`) | `RESIDUAL_STRUCTURE` above 0.3 |
-| `heteroscedasticity` | One-sided Spearman test | `HETEROSCEDASTIC` at *P* < 0.01 |
+| `residual_autocorrelation` | Lag-1 autocorrelation of the residuals divided by `sigma` when it is given (`p_value` is `None`) | `RESIDUAL_STRUCTURE` above 0.3 |
+| `heteroscedasticity` | One-sided Spearman test; *P* is the share of 20,000 coefficients, simulated from homoscedastic Gaussian error passed through the linearised fit, that reach the observed one | `HETEROSCEDASTIC` at *P* < 0.01 |
 
 ## Plotting
 
