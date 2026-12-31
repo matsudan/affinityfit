@@ -138,17 +138,25 @@ def asymptotic_intervals(
     - No degrees of freedom. With as many parameters as points the curve passes
       through every point by construction, leaving no residual variance to estimate a
       spread from.
-    - A rank-deficient Jacobian. `pinv` discards the singular directions without
-      complaint, so a parameter the data cannot pin down would come back with a tiny
-      interval.
+    - A rank-deficient Jacobian. A pseudo-inverse discards the singular directions
+      without complaint, so a parameter the data cannot pin down would come back with a
+      tiny interval.
+
+    The covariance is inverted from the Jacobian with its columns normalised. The
+    column of a logarithmic parameter carries the unit of the signal while that of the
+    amplitude does not, so inverting `J^T J` directly loses precision, and with it part
+    of the variance, once the signal is many orders of magnitude away from 1.
     """
     dof = problem.n_points - problem.n_slots
     if dof < 1 or _jacobian_rank(jac) < problem.n_slots:
         return _undetermined(x, "asymptotic")
 
     try:
-        jtj_inv = np.linalg.pinv(jac.T @ jac)
-        stderr = np.sqrt(np.clip(np.diag(jtj_inv) * ssr / dof, 0.0, np.inf))
+        norms = np.linalg.norm(jac, axis=0)
+        norms = np.where(norms > 0.0, norms, 1.0)
+        _, singular, vt = np.linalg.svd(jac / norms, full_matrices=False)
+        covariance = (vt.T / singular**2) @ vt / np.outer(norms, norms)
+        stderr = np.sqrt(np.clip(np.diag(covariance) * ssr / dof, 0.0, np.inf))
     except np.linalg.LinAlgError:  # pragma: no cover - numerically rare
         stderr = np.full(problem.n_slots, np.nan)
     half = float(stats.t.ppf(0.975, dof)) * stderr
@@ -207,7 +215,9 @@ def profile_bounds(
         search_upper: Highest value to examine.
         log_scale: Step multiplicatively rather than additively. Use for parameters
             that must stay positive and can span orders of magnitude.
-        step: Initial additive step, used when `log_scale` is False.
+        step: Initial additive step, used when `log_scale` is False. It also sets the
+            resolution at which a crossing near zero counts as located, so it has to be
+            in the unit of the parameter.
         max_steps: Give up expanding after this many steps.
         bisect_steps: Iterations used to refine the crossing.
         on_direction_start: Called before each direction is walked. A caller that
@@ -267,7 +277,7 @@ def profile_bounds(
                     if log_scale and inside_v > 0 and outside_v > 0:
                         converged = abs(np.log(outside_v) - np.log(inside_v)) <= 1e-10
                     else:
-                        converged = abs(outside_v - inside_v) <= 1e-10 * max(abs(inside_v), 1.0)
+                        converged = abs(outside_v - inside_v) <= 1e-10 * max(abs(inside_v), step)
                     if converged:
                         break
                 return inside_v
@@ -290,25 +300,37 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
     positive_conc = all_conc[all_conc > 0]
     conc_max = float(positive_conc.max()) if positive_conc.size else 1.0
     conc_min = float(positive_conc.min()) if positive_conc.size else 1e-6
-    signal_scale = float(max(np.abs(np.concatenate([d.observed for d in problem.datasets])).max(), 1e-12))
+    signal_scale = float(np.abs(np.concatenate([d.observed for d in problem.datasets])).max()) or 1.0
 
     intervals: list[Interval] = []
     for j in range(problem.n_slots):
         param = problem.slot_param[j]
+        lower_bound, upper_bound = float(problem.lower[j]), float(problem.upper[j])
         # The search range comes from the scale of the measured data, so a diverged point estimate does not affect it.
+        # `unit` is a magnitude in the parameter's own unit, from which the smallest step is taken.
         if param == problem.model.location:
             search_lo, search_hi = conc_min / SEARCH_SPAN, conc_max * SEARCH_SPAN
+            unit = conc_max
         elif param in (problem.model.amplitude, problem.model.baseline):
             # Amplitude and baseline carry a sign, so the negative side is searched too.
             search_lo, search_hi = -signal_scale * SEARCH_SPAN, signal_scale * SEARCH_SPAN
+            unit = signal_scale
         else:
-            search_lo, search_hi = problem.lower[j], problem.upper[j]
+            search_lo, search_hi = lower_bound, upper_bound
+            if param == problem.model.receptor:
+                unit = conc_max
+            elif np.isfinite(lower_bound) and np.isfinite(upper_bound):
+                unit = upper_bound - lower_bound
+            else:
+                unit = 1.0
         # Clip at the model's own bounds, such as Vmax >= 0 for michaelis.
-        search_lo = max(search_lo, float(problem.lower[j]))
-        search_hi = min(search_hi, float(problem.upper[j]))
+        search_lo = max(search_lo, lower_bound)
+        search_hi = min(search_hi, upper_bound)
 
-        # Each step outward restarts from the previous solution, because re-solving from the optimum every time makes
-        # the inner optimisation more likely to fail. When the direction changes, reset to the optimum so that the
+        # Each step outward restarts from the solution at the last value found inside the interval, because
+        # re-solving from the optimum every time makes the inner optimisation more likely to fail. A value outside
+        # the interval is not used as a start, since its refit may have settled in a different minimum that would
+        # then carry over to every later evaluation. When the direction changes, reset to the optimum so that the
         # upper limit does not depend on the search that produced the lower one.
         state = {"x": x}
 
@@ -321,7 +343,8 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
                 return None
             if not np.isfinite(ssr_value):
                 return None
-            state["x"] = solved
+            if ssr_value <= threshold:
+                state["x"] = solved
             return ssr_value
 
         def reset_warm_start(state: dict = state, start: NDArray[np.float64] = x) -> None:
@@ -336,7 +359,7 @@ def profile_intervals(problem: FittedProblem, x: NDArray[np.float64], ssr: float
             search_upper=search_hi,
             # Use the value the problem holds rather than rebuilding the test from the bounds (defined in one place).
             log_scale=problem.log_slots[j],
-            step=max(abs(float(x[j])) * 0.1, signal_scale * 1e-3),
+            step=max(abs(float(x[j])) * 0.1, unit * 1e-3),
             on_direction_start=reset_warm_start,
         )
         intervals.append(Interval(point=float(x[j]), lower=lo, upper=hi, method="profile"))
