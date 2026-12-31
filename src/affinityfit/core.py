@@ -52,7 +52,7 @@ _DIAGNOSTIC_MESSAGES: dict[DiagnosticCode, str] = {
         "Fewer than two measurements lie near the fitted half-saturation concentration."
     ),
     DiagnosticCode.KD_EXTRAPOLATED: (
-        "All measurements are on the saturated side, so the location is determined by extrapolation."
+        "Every nonzero concentration is on the saturated side, so the location is determined by extrapolation."
     ),
     DiagnosticCode.NO_LOW_CONC: "No sufficiently low-concentration measurement constrains the baseline.",
     DiagnosticCode.LIGAND_DEPLETION: (

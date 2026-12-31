@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from affinityfit import diagnose, fit, langmuir
+from affinityfit import diagnose, fit, hill, langmuir
 
 
 def make_data(kd=10.0, bmax=1.0, baseline=0.02, cmax_factor=30.0, n=12, noise=0.0, seed=0):
@@ -108,6 +108,49 @@ def test_no_extrapolation_warning_when_low_points_exist():
     res = fit(conc, signal)
     assert conc.min() == 0.0
     assert "kd_extrapolated" not in {diagnostic.code for diagnostic in res.warnings}
+
+
+def test_a_blank_does_not_hide_extrapolation():
+    """The blank sits at the baseline, so it is not a titrated point below Kd."""
+    conc = np.array([0.0, 30, 60, 100, 200, 400, 800, 1600, 3200])
+    signal = langmuir(conc, 10.0, 1.0, 0.0) + np.random.default_rng(0).normal(0, 0.01, conc.size)
+    res = fit(conc, signal)
+    assert conc[conc > 0].min() > res.location
+    assert "kd_extrapolated" in {diagnostic.code for diagnostic in res.warnings}
+
+
+def hill_codes(conc, n):
+    params = {"kd": 10.0, "bmax": 1.0, "baseline": 0.0, "n": n}
+    return {diagnostic.code for diagnostic in diagnose(conc, hill(conc, *hill.ordered(params)), hill, params)}
+
+
+@pytest.mark.parametrize(
+    ("top", "n", "expected"),
+    [
+        (50.0, 0.5, "not_saturated"),  # 69% occupancy at the highest concentration
+        (150.0, 0.5, "weakly_saturated"),  # 79%
+        (25.0, 3.0, None),  # 94%
+        (25.0, 1.0, "not_saturated"),  # 71%, the hyperbola as before
+    ],
+)
+def test_saturation_is_judged_by_occupancy_at_the_fitted_slope(top, n, expected):
+    conc = np.concatenate([[0.0], np.logspace(-1, np.log10(top), 11)])
+    codes = hill_codes(conc, n) & {"not_saturated", "weakly_saturated"}
+    assert codes == ({expected} if expected else set())
+
+
+def test_points_near_the_midpoint_are_counted_at_the_fitted_slope():
+    """A steep curve rises from 25% to 75% occupancy over a narrower range than Kd/3 to 3 Kd."""
+    conc = np.array([0.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0])
+    assert "no_points_near_kd" not in hill_codes(conc, 1.0)
+    assert "no_points_near_kd" in hill_codes(conc, 4.0)
+
+
+def test_a_shallow_curve_needs_lower_concentrations_for_the_baseline():
+    """At a slope of 0.5, Kd/20 is still at 18% occupancy rather than below 9%."""
+    conc = np.logspace(np.log10(0.5), 3, 12)
+    assert "no_low_conc" not in hill_codes(conc, 1.0)
+    assert "no_low_conc" in hill_codes(conc, 0.5)
 
 
 def test_warns_on_ligand_depletion():
