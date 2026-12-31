@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from affinityfit import diagnose, fit, hill, langmuir, michaelis
+from affinityfit import diagnose, fit, hill, langmuir, michaelis, tight_binding
 from affinityfit.diagnostics import _residual_structure
 
 CONC = np.concatenate([[0.0], np.logspace(-1, 3, 15)])
@@ -73,6 +73,39 @@ def test_parameter_stuck_at_its_upper_bound_is_reported():
 def test_parameter_stuck_at_its_lower_bound_is_reported():
     signal = langmuir(CONC, 10.0, -0.8, 1.0)
     assert "amplitude_collapsed" in codes(fit(CONC, signal, model=michaelis))
+
+
+DILUTE_CONC = np.array([0.0, 0.3, 1, 3, 10, 30, 100, 300])
+
+
+def dilute_receptor(seed):
+    """Titration of a receptor too dilute to deplete the ligand: a plain hyperbola."""
+    return langmuir(DILUTE_CONC, 10.0, 1.0, 0.0) + np.random.default_rng(seed).normal(0, 0.01, DILUTE_CONC.size)
+
+
+@pytest.mark.parametrize("seed", [0, 4, 5])
+def test_a_receptor_driven_onto_zero_is_reported_at_its_bound(seed):
+    """The optimiser keeps its iterates inside the bounds, so the receptor ends just above 0 rather than on it."""
+    res = fit(DILUTE_CONC, dilute_receptor(seed), model=tight_binding, ci="asymptotic")
+    assert 0.0 <= res.params["rt"] < 1e-6
+    assert "param_at_bound" in codes(res)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_receptor_estimated_away_from_zero_is_not_at_its_bound(seed):
+    res = fit(DILUTE_CONC, dilute_receptor(seed), model=tight_binding, ci="asymptotic")
+    assert res.params["rt"] > 0.1
+    assert "param_at_bound" not in codes(res)
+
+
+def test_the_tolerance_at_a_bound_of_zero_follows_the_unit_of_the_data():
+    """In molar units a genuine 10 nM receptor is far from 0, and 1e-20 M is on it."""
+    conc = DILUTE_CONC * 1e-6
+    params = {"kd": 1e-5, "bmax": 1.0, "baseline": 0.0, "rt": 1e-8}
+    signal = tight_binding(conc, *tight_binding.ordered(params))
+    assert "param_at_bound" not in {d.code for d in diagnose(conc, signal, tight_binding, params)}
+    at_zero = {**params, "rt": 1e-20}
+    assert "param_at_bound" in {d.code for d in diagnose(conc, signal, tight_binding, at_zero)}
 
 
 def test_fixed_parameters_are_exempt_from_the_bound_check():

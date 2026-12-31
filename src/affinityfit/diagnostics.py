@@ -138,12 +138,16 @@ class Diagnostic:
             raise ValueError(f"Unsupported diagnostic severity {self.severity!r}; expected 'warning' or 'note'.")
 
 
-def _at_bound(value: float, bound: float, log_scale: bool) -> bool:
+def _at_bound(value: float, bound: float, log_scale: bool, unit: float | None = None) -> bool:
     """Whether a value sits at one of its bounds, judged on the parameter's own scale.
 
     An absolute tolerance would call a dissociation constant of 1e-6 equal to a lower
     bound of 1e-30, so parameters fitted on a logarithmic scale are compared by their
-    exponents and the rest relative to their own magnitude.
+    exponents and the rest relative to their own magnitude. A bound of 0 has no
+    magnitude, and the optimiser keeps its iterates strictly inside the bounds, so a
+    parameter driven onto 0 ends at a tiny positive value rather than at 0 itself.
+    The tolerance there is taken relative to `unit`, a magnitude in the parameter's
+    unit drawn from the data, when one is given.
     """
     if log_scale:
         if value <= 0 or bound <= 0:
@@ -151,6 +155,8 @@ def _at_bound(value: float, bound: float, log_scale: bool) -> bool:
         exponent, bound_exponent = np.log10(value), np.log10(bound)
         return bool(abs(exponent - bound_exponent) <= 1e-6 * max(abs(bound_exponent), 1.0))
     scale = max(abs(bound), abs(value))
+    if bound == 0.0 and unit is not None:
+        scale = max(scale, abs(unit))
     if scale == 0.0:
         return True  # both the value and the bound are 0
     return bool(abs(value - bound) <= 1e-6 * scale)
@@ -423,6 +429,12 @@ def _diagnose_coded(
 
     # --- A value stuck at a bound is a product of the constraint, not an estimate, so it cannot be reported.
     already = set(msgs)
+    signal_unit = float(np.ptp(signal)) or float(np.abs(signal).max())
+    units = {model.amplitude: signal_unit, model.location: cmax}
+    if model.baseline is not None:
+        units[model.baseline] = signal_unit
+    if model.receptor is not None:
+        units[model.receptor] = cmax
     for name in model.params:
         if name in (fixed_names or ()):
             continue
@@ -430,7 +442,7 @@ def _diagnose_coded(
             continue
         value = float(params[name])
         for bound in (model.lower(name), model.upper(name)):
-            if not np.isfinite(bound) or not _at_bound(value, bound, model.is_log_scale(name)):
+            if not np.isfinite(bound) or not _at_bound(value, bound, model.is_log_scale(name), units.get(name)):
                 continue
             msgs.append(DiagnosticCode.PARAM_AT_BOUND)
             break
