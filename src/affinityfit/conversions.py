@@ -46,13 +46,14 @@ def _converter(
     assumes both that the free tracer concentration equals the total one and that the
     competitor bound to the receptor is a negligible part of what was added.
 
-    With `receptor_conc` neither assumption is needed:
+    With `receptor_conc` neither assumption is needed. The Munson-Rodbard correction
 
-        Ki = (IC50 - [R]T/2) / (2[L]50/[L]0 - 1 + [L]50/Kd)
+        Ki = IC50 / (1 + y0 + [L]0 (y0 + 2) / (2 Kd)) - Kd y0 / (y0 + 2)
 
-    where `[L]0` is the free tracer with no competitor and `[L]50 = [L]0 + [RL]0/2` is
-    the free tracer at half displacement. This agrees with the exact Munson-Rodbard
-    correction. Both are affine in IC50, so interval limits map through either directly.
+    where `[L]0` is the free tracer with no competitor and `y0 = [RL]0 / [L]0` is the
+    ratio of bound to free tracer, follows from the 1:1 equilibria of the tracer and the
+    competitor without further approximation. Both forms are affine in IC50, so interval
+    limits map through either directly.
     """
     if receptor_conc is None:
         factor = 1.0 + tracer_conc / tracer_kd
@@ -66,10 +67,10 @@ def _converter(
             f"tracer_conc={tracer_conc!r}; the correction cannot be applied. Raise the "
             "tracer concentration or lower the receptor concentration."
         )
-    half = free + bound / 2.0
-    denominator = 2.0 * half / free - 1.0 + half / tracer_kd
-    offset = receptor_conc / 2.0
-    return lambda ic50: (ic50 - offset) / denominator
+    ratio = bound / free
+    denominator = 1.0 + ratio + free * (ratio + 2.0) / (2.0 * tracer_kd)
+    offset = tracer_kd * ratio / (ratio + 2.0)
+    return lambda ic50: ic50 / denominator - offset
 
 
 def _map_limits(
@@ -83,16 +84,17 @@ def _map_limits(
     magnitude would reflect such an endpoint across the point.
 
     A limit that maps to zero, below zero, or a non-finite value is returned as
-    undetermined rather than as a Ki of zero. The exact form subtracts `[R]T/2`, so this
-    is reachable for a competitor tight enough that its IC50 approaches half the
-    receptor concentration.
+    undetermined rather than as a Ki of zero. The exact form is positive only while the
+    IC50 exceeds the competitor bound at half displacement, which is at least half the
+    receptor concentration, so this is reachable for a competitor that binds tightly.
     """
 
     def positive(value: float) -> float:
         if not math.isfinite(value) or value <= 0:
             raise ValueError(
-                "The corrected Ki is not positive or finite, so the IC50 is too close to "
-                "half the receptor concentration for the correction to resolve it."
+                "The corrected Ki is not positive or finite: the IC50 does not exceed the "
+                "competitor bound at half displacement, which is at least half the receptor "
+                "concentration, so the correction cannot resolve it."
             )
         return value
 

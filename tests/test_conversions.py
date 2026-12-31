@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
 
 from affinityfit import Interval, fit, ic50, ki_from_ic50
 
@@ -246,6 +247,50 @@ def test_exact_correction_recovers_the_true_ki_where_cheng_prusoff_is_biased(tru
     with pytest.warns(UserWarning, match="receptor_conc was not supplied"):
         approximate = ki_from_ic50(ic50_value, tracer_conc=17.0, tracer_kd=0.53)
     assert abs(approximate - true_ki) > abs(exact - true_ki)
+
+
+def bound_tracer(receptor_conc, tracer_conc, competitor_conc, tracer_kd, ki):
+    """Tracer bound at equilibrium with a competitor for one site, solved numerically."""
+
+    def receptor_balance(free_receptor):
+        occupied = tracer_conc / (tracer_kd + free_receptor) + competitor_conc / (ki + free_receptor)
+        return free_receptor * (1.0 + occupied) - receptor_conc
+
+    free_receptor = brentq(receptor_balance, 0.0, receptor_conc, xtol=1e-300, rtol=1e-15, maxiter=500)
+    return free_receptor * tracer_conc / (tracer_kd + free_receptor)
+
+
+def true_ic50(receptor_conc, tracer_conc, tracer_kd, ki):
+    """Total competitor concentration that halves the bound tracer."""
+    half = bound_tracer(receptor_conc, tracer_conc, 0.0, tracer_kd, ki) / 2.0
+    upper = 1.0
+    while bound_tracer(receptor_conc, tracer_conc, upper, tracer_kd, ki) > half:
+        upper *= 2.0
+    return brentq(
+        lambda competitor: bound_tracer(receptor_conc, tracer_conc, competitor, tracer_kd, ki) - half,
+        0.0,
+        upper,
+        xtol=1e-300,
+        rtol=1e-15,
+        maxiter=500,
+    )
+
+
+@pytest.mark.parametrize(
+    ("receptor_conc", "tracer_conc", "tracer_kd", "ki"),
+    [
+        (3.45, 5.0, 2.0, 0.1),  # the README example, about 40% of the tracer bound
+        (1.0, 1.0, 1.0, 0.1),
+        (10.0, 1.0, 1.0, 0.05),  # about 90% of the tracer bound
+        (10.0, 1.0, 1.0, 10.0),
+        (0.01, 5.0, 2.0, 1.0),  # dilute receptor
+    ],
+)
+def test_exact_correction_inverts_the_full_equilibrium(receptor_conc, tracer_conc, tracer_kd, ki):
+    """Ki is recovered from an IC50 computed without approximation, including when the tracer is depleted."""
+    ic50_value = true_ic50(receptor_conc, tracer_conc, tracer_kd, ki)
+    corrected = ki_from_ic50(ic50_value, tracer_conc=tracer_conc, tracer_kd=tracer_kd, receptor_conc=receptor_conc)
+    assert corrected == pytest.approx(ki, rel=1e-8)
 
 
 def test_the_cheng_prusoff_bias_does_not_vanish_for_a_weak_competitor():
