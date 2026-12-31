@@ -158,7 +158,7 @@ be given for every dataset or for none; mixing the two raises an error.
 |---|---|
 | `profile` (default) | Pins each parameter in turn, refits the others, and takes the bounds from an F-test on the residual sum of squares. The interval can be asymmetric; an undetermined side is `None` and formatted as a one-sided limit |
 | `asymptotic` | Reads the interval from the covariance matrix. Fastest, but undetermined when there is no residual degree of freedom or the Jacobian is rank-deficient |
-| `bootstrap` | Resamples replicates when given, residuals otherwise, and refits |
+| `bootstrap` | Refits resampled data. When every dataset has replicates, the replicates at each point are resampled and averaged, and the limits are percentiles of the refitted values. Otherwise residuals are resampled and each refit is studentised by its own standard error, which keeps the interval from being too narrow when few points are fitted |
 
 `replicates` has shape `(n_replicates, n_points)`.
 
@@ -303,8 +303,8 @@ are detected automatically; branch on `Diagnostic.code`.
 | Zero degrees of freedom (points ≤ parameters) | No residual variance is available to estimate uncertainty; no confidence interval can be calculated | `NO_DEGREES_OF_FREEDOM` |
 | Rank-deficient Jacobian | Parameters cannot be distinguished, so the values are not uniquely determined; more concentrations are needed | `RANK_DEFICIENT_JACOBIAN` |
 | One side of a confidence interval is undetermined | The point estimate should not be reported; sharing or a wider measured range is needed. The Hill coefficient is excluded, the `HILL_N_*` codes covering it instead | `LIMIT_UNDETERMINED` |
-| Too many bootstrap resamples failed to converge | Below the minimum for a percentile interval; the interval is reported as undetermined | `BOOTSTRAP_INSUFFICIENT_SAMPLES` |
-| Some bootstrap resamples failed to converge | The interval may be narrower than it should be, since the resamples that converge are the easier ones to fit | `BOOTSTRAP_FAILURES` |
+| Too many bootstrap refits failed | Below the minimum for a bootstrap interval; the interval is reported as undetermined | `BOOTSTRAP_INSUFFICIENT_SAMPLES` |
+| Some bootstrap refits failed | The interval may be narrower than it should be, since the resamples that can be refitted are the easier ones to fit | `BOOTSTRAP_FAILURES` |
 | Amplitude shared in a global fit rescues an unsaturated dataset | Sharing rendered an otherwise unidentifiable estimate identifiable; not a problem | `SHARED_AMPLITUDE_IDENTIFIES_LOCATION` |
 | Amplitude free in a global fit with an unsaturated dataset | Consider sharing the amplitude if the maximum signal is common across datasets | `UNSHARED_AMPLITUDE` |
 

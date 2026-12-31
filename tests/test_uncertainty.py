@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from affinityfit import Dataset, fit, fit_global, hill, langmuir
+from affinityfit import Dataset, fit, fit_global, hill, langmuir, tight_binding
+from affinityfit.fitting import _Problem
 from affinityfit.formatting import _significant, _spans_orders_of_magnitude, format_with_uncertainty
 from affinityfit.uncertainty import Interval
 
@@ -364,6 +365,57 @@ def test_bootstrap_over_replicates_uses_the_replicate_spread():
     iv = res.intervals["kd"]
     assert iv.bounded and iv.contains(10.0)
     assert res.method == "bootstrap"
+
+
+def test_bootstrap_over_replicates_matches_the_precision_of_their_mean():
+    """The fitted signal is the mean of the replicates, so the interval has to narrow with their number.
+
+    A resample that takes one replicate per point has the spread of a fit to a single
+    replicate, about sqrt(R - 1) times the width that the error of an R-fold mean allows.
+    """
+    conc = np.array([0.0, 1, 3, 10, 30, 100, 300, 1000])
+    noise, count = 0.03, 8
+    reps = langmuir(conc, 10.0, 1.0, 0.02) + np.random.default_rng(0).normal(0, noise, (count, conc.size))
+    interval = fit(conc, reps.mean(axis=0), ci="bootstrap", replicates=reps, n_boot=400).intervals["kd"]
+    _, _, jac = _Problem([Dataset("d", conc, reps.mean(axis=0))], langmuir, (), {}).solve()
+    assert jac is not None
+    # Standard error of log10(Kd) for the mean of `count` replicates, with the error known.
+    stderr = np.sqrt(np.linalg.inv(jac.T @ jac)[0, 0]) * noise / np.sqrt(count)
+    assert interval.lower is not None and interval.upper is not None
+    assert 0.7 < np.log10(interval.upper / interval.lower) / (2 * 1.96 * stderr) < 1.3
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_residual_bootstrap_allows_for_the_few_degrees_of_freedom(seed):
+    """Eight points leave five degrees of freedom for the residual variance.
+
+    A percentile interval does not reflect the uncertainty of that variance and comes
+    out at about 0.6 times the width of the profile interval; the studentised interval
+    reflects it, as the F-test behind the profile interval does.
+    """
+    conc = np.array([0.0, 1, 3, 10, 30, 100, 300, 1000])
+    signal = langmuir(conc, 10.0, 1.0, 0.02) + np.random.default_rng(seed).normal(0, 0.01, conc.size)
+    profile = fit(conc, signal).intervals["kd"]
+    boot = fit(conc, signal, ci="bootstrap", n_boot=400).intervals["kd"]
+    assert profile.lower is not None and profile.upper is not None
+    assert boot.lower is not None and boot.upper is not None
+    ratio = np.log(boot.upper / boot.lower) / np.log(profile.upper / profile.lower)
+    assert 0.75 < ratio < 1.33
+
+
+def test_a_parameter_at_its_bound_keeps_a_percentile_interval():
+    """Near a bound the studentised ratio would mirror the refits onto the wrong side of the estimate.
+
+    With a dilute receptor the fit puts the receptor concentration on its bound of 0,
+    and every refit lands at or above it. Read through the studentised ratio, that
+    collapses the upper limit onto the estimate.
+    """
+    conc = np.array([0.0, 0.3, 1, 3, 10, 30, 100, 300])
+    signal = langmuir(conc, 10.0, 1.0, 0.0) + np.random.default_rng(0).normal(0, 0.01, conc.size)
+    interval = fit(conc, signal, model=tight_binding, ci="bootstrap", n_boot=200).intervals["rt"]
+    assert interval.point < 1e-6
+    assert interval.lower is not None and interval.lower >= 0.0
+    assert interval.upper is not None and interval.upper > 0.1
 
 
 def test_bootstrap_is_reproducible_with_a_seed():

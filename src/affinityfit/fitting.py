@@ -779,7 +779,7 @@ def fit_global(
     Raises:
         ValueError: If the datasets, model initialisation or output, or shared/fixed
             specification is invalid, fewer total data points than estimated parameters
-            are given, or `n_boot` is too small to form a percentile interval.
+            are given, or `n_boot` is too small to form a bootstrap interval.
         RuntimeError: If the optimisation does not converge.
 
     Note:
@@ -791,7 +791,7 @@ def fit_global(
     shared_t, fixed_d = _validate(datasets, model, shared, fixed or {})
     if ci == "bootstrap" and n_boot < MIN_BOOTSTRAP_SAMPLES:
         raise ValueError(
-            f"n_boot={n_boot} is below the {MIN_BOOTSTRAP_SAMPLES} resamples a percentile "
+            f"n_boot={n_boot} is below the {MIN_BOOTSTRAP_SAMPLES} resamples a bootstrap "
             "interval needs; the fit would return no interval at all. Raise n_boot or use "
             "ci='profile'."
         )
