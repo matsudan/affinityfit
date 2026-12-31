@@ -192,7 +192,8 @@ Values are rounded to the precision their uncertainty supports, for example
 data.
 
 *K*<sub>d</sub>, *K*<sub>m</sub>, and IC<sub>50</sub> are optimised on a logarithmic
-scale, so the result does not depend on the concentration unit.
+scale, and the other parameters that carry a unit are divided by a magnitude taken from
+the data, so the result does not depend on the units of concentration and signal.
 
 ### Dose–response and *K*<sub>i</sub>
 

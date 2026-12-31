@@ -1,8 +1,10 @@
-"""Invariance with respect to the concentration scale.
+"""Invariance with respect to the units of the concentration and the signal.
 
 Parameterising Kd linearly makes the fitted result depend on the choice of unit: the same
 affinity written as 10 pM and as 1e-11 M gives different answers. Handling a picomolar affinity
-in molar units is routine in SPR, so this is a mine that gets stepped on in practice.
+in molar units is routine in SPR, so this is a mine that gets stepped on in practice. The
+optimiser's tolerances are absolute as well, so the unit of the signal must not reach them
+either: an initial velocity in M/s and a luminescence count near 1e8 describe the same curve.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from affinityfit import Dataset, fit, fit_global, hill, intervals, langmuir, michaelis
+from affinityfit import Dataset, fit, fit_global, hill, intervals, langmuir, michaelis, tight_binding
 from affinityfit.fitting import _Problem
 from affinityfit.models import Model
 
@@ -205,3 +207,66 @@ def test_is_log_scale_is_derived_from_the_bounds_alone():
     )
     assert custom.is_log_scale("k")
     assert not custom.is_log_scale("a")
+
+
+# ------------------------------------------------- Invariance to the unit of the signal
+
+
+def noisy(model, conc, *params, noise=0.01, seed=0):
+    return conc, model(conc, *params) + np.random.default_rng(seed).normal(0.0, noise, conc.size)
+
+
+UNIT_CASES = {
+    "langmuir": (langmuir, *noisy(langmuir, np.array([0.0, 1, 3, 10, 30, 100, 300, 1000]), 10.0, 1.0, 0.02)),
+    "hill": (
+        hill,
+        *noisy(hill, np.concatenate([[0.0], np.logspace(-1, 3, 12)]), 10.0, 1.0, 0.05, 2.0, noise=0.02, seed=3),
+    ),
+    "tight_binding": (
+        tight_binding,
+        *noisy(tight_binding, np.array([0.0, 0.5, 1, 2, 3, 5, 8, 12, 20, 40]), 1.0, 1.0, 0.0, 5.0, seed=1),
+    ),
+}
+
+
+def estimates(res, signal_unit=1.0, conc_unit=1.0):
+    """Point and limits of every parameter, each divided by the unit it is expressed in."""
+    model = res.model
+    out = []
+    for name in model.params:
+        if name in (model.amplitude, model.baseline):
+            unit = signal_unit
+        elif name in (model.location, model.receptor):
+            unit = conc_unit
+        else:
+            unit = 1.0
+        interval = res.intervals[name]
+        assert interval.bounded, name
+        out.extend(value / unit for value in (interval.point, interval.lower, interval.upper))
+    return out
+
+
+@pytest.mark.parametrize("scale", [1e-9, 1e5, 1e9])
+@pytest.mark.parametrize("ci", ["asymptotic", "profile", "bootstrap"])
+@pytest.mark.parametrize("case", list(UNIT_CASES))
+def test_the_signal_unit_does_not_change_the_answer(case, ci, scale):
+    """Recording the signal in another unit rescales the amplitude and the baseline, and nothing else.
+
+    At 1e-9 the optimiser's gradient tolerance would otherwise be met at the initial guess,
+    at 1e9 inverting the unscaled J^T J would lose part of the variance, and at 1e5 a
+    profile step taken in the signal's unit would overshoot a receptor concentration.
+    """
+    model, conc, signal = UNIT_CASES[case]
+    reference = fit(conc, signal, model=model, ci=ci, n_boot=100)
+    rescaled = fit(conc, signal * scale, model=model, ci=ci, n_boot=100)
+    assert estimates(rescaled, signal_unit=scale) == pytest.approx(estimates(reference), rel=1e-6, abs=1e-12)
+
+
+@pytest.mark.parametrize("unit", [1e-9, 1e3])
+@pytest.mark.parametrize("ci", ["asymptotic", "profile"])
+def test_the_concentration_unit_does_not_change_a_receptor_estimate(ci, unit):
+    """The receptor concentration is optimised linearly, so its unit has to be taken out as well."""
+    model, conc, signal = UNIT_CASES["tight_binding"]
+    reference = fit(conc, signal, model=model, ci=ci)
+    rescaled = fit(conc * unit, signal, model=model, ci=ci)
+    assert estimates(rescaled, conc_unit=unit) == pytest.approx(estimates(reference), rel=1e-6, abs=1e-12)
