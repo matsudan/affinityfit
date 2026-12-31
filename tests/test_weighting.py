@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from affinityfit import Dataset, fit, fit_global, langmuir
+from affinityfit import Dataset, diagnose, fit, fit_global, langmuir
 
 CONC = np.concatenate([[0.0], np.logspace(-1, 3, 13)])
 TRUTH = langmuir(CONC, 10.0, 1.0, 0.0)
@@ -165,10 +165,32 @@ def test_weighting_improves_precision_on_proportional_error():
 
 
 def test_unweighted_fit_on_proportional_error_is_flagged():
-    res = fit(CONC, observed(PROPORTIONAL), ci="asymptotic")
-    diagnostic = next(diagnostic for diagnostic in res.warnings if diagnostic.code == "heteroscedastic")
-    assert diagnostic.severity == "warning"
-    assert diagnostic.message.isascii()
+    """Detection is a matter of power, so it is judged over several noise realisations rather than one."""
+    flagged = []
+    for seed in range(20):
+        res = fit(CONC, observed(PROPORTIONAL, seed=seed), ci="asymptotic")
+        flagged.extend(diagnostic for diagnostic in res.warnings if diagnostic.code == "heteroscedastic")
+    assert len(flagged) >= 10
+    assert all(diagnostic.severity == "warning" and diagnostic.message.isascii() for diagnostic in flagged)
+
+
+def test_heteroscedasticity_p_values_are_calibrated_on_few_points():
+    """The residuals of a fit are correlated, so their reference distribution is simulated through the fit.
+
+    Read against the distribution for independent pairs, 45 of these 300 clean
+    eight-point fits fell below 0.1; the simulated reference gives the nominal share.
+    """
+    conc = np.array([0.0, 1, 3, 10, 30, 100, 300, 1000])
+    truth = langmuir(conc, 10.0, 1.0, 0.02)
+    p_values = []
+    for seed in range(300):
+        y = truth + np.random.default_rng(seed).normal(0, 0.03, conc.size)
+        res = fit(conc, y, ci="asymptotic")
+        p_value = next(s.p_value for s in res.statistics if s.name == "heteroscedasticity")
+        assert p_value is not None
+        p_values.append(p_value)
+    # 30 expected at the nominal 10%, with a binomial standard deviation of 5.2.
+    assert 18 <= sum(p < 0.1 for p in p_values) <= 39
 
 
 def test_supplying_sigma_suppresses_the_warning():
@@ -193,6 +215,46 @@ def test_check_is_skipped_for_short_datasets():
 
 def test_exact_fit_is_not_flagged():
     assert "heteroscedastic" not in {diagnostic.code for diagnostic in fit(CONC, TRUTH, ci="asymptotic").warnings}
+
+
+# ------------------------------------------ residual checks on a weighted fit
+
+
+def test_residual_autocorrelation_is_read_off_the_weighted_residuals():
+    """Unweighted, the noisy plateau dominates the lag-1 coefficient of a correctly weighted fit.
+
+    Over these 300 titrations with sigma proportional to the signal and supplied, the
+    unweighted coefficient reported structure in 20 of them.
+    """
+    conc = np.concatenate([[0.0], np.logspace(-0.5, 3, 11)])
+    truth = langmuir(conc, 10.0, 1.0, 0.02)
+    sigma = 0.005 + 0.1 * truth
+    fired = 0
+    for seed in range(300):
+        y = truth + np.random.default_rng(seed).normal(0, 1, conc.size) * sigma
+        fired += "residual_structure" in {d.code for d in fit(conc, y, sigma=sigma, ci="asymptotic").diagnostics}
+    assert fired <= 12
+
+
+def test_the_model_is_compared_with_a_weighted_constant():
+    """A precise rise followed by a very noisy plateau is a clear trend once the points are weighted."""
+    conc = np.concatenate([[0.0], np.logspace(-1, 3, 11)])
+    truth = langmuir(conc, 10.0, 1.0, 0.0)
+    sigma = np.where(truth < 0.5, 0.002, 2.0)
+    y = truth + np.random.default_rng(0).normal(0, 1, conc.size) * sigma
+    res = fit(conc, y, sigma=sigma, ci="asymptotic")
+    assert res.params["kd"] == pytest.approx(10.0, rel=0.2)
+    assert "no_fit" not in {diagnostic.code for diagnostic in res.diagnostics}
+    statistic = next(s for s in res.statistics if s.name == "model_vs_constant")
+    assert statistic.p_value is not None and statistic.p_value < 1e-6
+
+
+def test_diagnose_rejects_an_unusable_sigma():
+    params = {"kd": 10.0, "bmax": 1.0, "baseline": 0.0}
+    with pytest.raises(ValueError, match="sigma must have the shape of conc"):
+        diagnose(CONC, TRUTH, langmuir, params, sigma=np.ones(3))
+    with pytest.raises(ValueError, match="finite and positive"):
+        diagnose(CONC, TRUTH, langmuir, params, sigma=np.zeros_like(CONC))
 
 
 # --------------------------------------- combined with a global fit

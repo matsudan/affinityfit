@@ -108,6 +108,7 @@ def diagnose(
     fixed_names: tuple[str, ...] = (),
     weighted: bool = False,
     stats_out: list[Statistic] | None = None,
+    sigma: NDArray[np.float64] | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Judge whether the estimated parameters can be trusted.
 
@@ -137,13 +138,25 @@ def diagnose(
             residual-shape and heteroscedasticity checks are appended to it. Pass a
             list to collect them for your own multiple-comparison correction across
             several fits; see `Statistic` and `FitResult.statistics`.
+        sigma: Per-point standard deviations the fit was weighted by. The F-test
+            against a constant and the lag-1 autocorrelation of the residuals then
+            use the residuals divided by sigma, as the fit does, and `weighted` is
+            implied.
 
     Returns:
         A tuple of machine-readable diagnostics, empty when nothing was detected.
+
+    Raises:
+        ValueError: If `sigma` does not have the shape of `conc`, or is not finite
+            and positive at every point.
     """
+    if sigma is not None:
+        sigma = np.asarray(sigma, dtype=float)
+        if sigma.shape != np.shape(conc) or not np.all(np.isfinite(sigma)) or np.any(sigma <= 0):
+            raise ValueError("sigma must have the shape of conc and be finite and positive at every point.")
     return tuple(
         _diagnostic(code, "warning")
         for code in _diagnose_coded(
-            conc, signal, model, params, intervals, receptor_conc, fixed_names, weighted, stats_out
+            conc, signal, model, params, intervals, receptor_conc, fixed_names, weighted, stats_out, sigma=sigma
         )
     )

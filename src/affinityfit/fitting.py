@@ -809,6 +809,7 @@ def _collect_diagnostics(
             dataset.sigma is not None,
             dataset_stats,
             evaluation.fitted,
+            dataset.sigma,
         )
         per_statistics[dataset.name] = dataset_stats
 
