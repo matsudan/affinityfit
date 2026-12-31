@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.2](https://github.com/matsudan/affinityfit/compare/v0.5.1...v0.5.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* calibrate bootstrap intervals to the fitted estimate ([#59](https://github.com/matsudan/affinityfit/issues/59)) ([0c15123](https://github.com/matsudan/affinityfit/commit/0c15123caa7bf7591a79b58d002163df82044239))
+* calibrate the residual checks to the fit and its weights ([#63](https://github.com/matsudan/affinityfit/issues/63)) ([c037590](https://github.com/matsudan/affinityfit/commit/c0375909732cd241d9c24e6f982f5162d8ba7dbc))
+* give model-appropriate advice for ligand depletion ([#62](https://github.com/matsudan/affinityfit/issues/62)) ([991884a](https://github.com/matsudan/affinityfit/commit/991884a99c9554d11b601b494817399ee9d5e7a4))
+* judge measurement placement by occupancy at the fitted slope ([#64](https://github.com/matsudan/affinityfit/issues/64)) ([8ffd8c6](https://github.com/matsudan/affinityfit/commit/8ffd8c6e345ad8dbaaf3d6e5929adeabd15a6456))
+* make fits independent of the measurement units ([#58](https://github.com/matsudan/affinityfit/issues/58)) ([055beb1](https://github.com/matsudan/affinityfit/commit/055beb1e69aeb99e1328960d7f1c901f2c4e290f))
+* make the depletion-corrected Ki exact ([#57](https://github.com/matsudan/affinityfit/issues/57)) ([95e2f04](https://github.com/matsudan/affinityfit/commit/95e2f04abf5da486973ec6bdb7047a6765f13473))
+* report parameters driven onto a bound of zero ([#60](https://github.com/matsudan/affinityfit/issues/60)) ([f46bb90](https://github.com/matsudan/affinityfit/commit/f46bb902e2630af2ebf8c413088c187b410b8230))
+* tie saturation diagnostics to an identified amplitude ([#61](https://github.com/matsudan/affinityfit/issues/61)) ([77ae433](https://github.com/matsudan/affinityfit/commit/77ae433d66fd3b81846a3658f80a2e51c4d20050))
+
+
+### Documentation
+
+* trim README to usage and contracts ([#47](https://github.com/matsudan/affinityfit/issues/47)) ([b32a491](https://github.com/matsudan/affinityfit/commit/b32a49161778457dca382a40f2aee0f03ffe0d72))
+
 ## [0.5.1](https://github.com/matsudan/affinityfit/compare/v0.5.0...v0.5.1) (2026-08-23)
 
 
