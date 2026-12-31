@@ -288,12 +288,12 @@ are detected automatically; branch on `Diagnostic.code`.
 | Fitted model not distinguishable from its own mean (F-test against a constant, *P* ≥ 0.01) | The model does not capture the trend in the data; the value of *K*<sub>d</sub> is meaningless | `NO_FIT` |
 | Systematic sign in the residuals | The shape of the model does not match the mechanism, even with a high coefficient of determination. Needs at least eight points | `RESIDUAL_STRUCTURE` |
 | A parameter stuck at a bound | That value is an artefact of the constraint, not an estimate, and cannot be reported | `PARAM_AT_BOUND` |
-| Highest concentration below 75% occupancy (3 × *K*<sub>d</sub> at a slope of 1) | Saturation was not reached; the fitted location and amplitude may not be identifiable separately. Extend the measured range before interpreting either value | `NOT_SATURATED` |
-| Highest concentration below 91% occupancy (10 × *K*<sub>d</sub> at a slope of 1) | The estimate of *B*<sub>max</sub> is unstable, and the confidence interval on *K*<sub>d</sub> widens as well | `WEAKLY_SATURATED` |
+| Highest concentration < 3 × *K*<sub>d</sub> | Saturation was not reached; the fitted location and amplitude may not be identifiable separately. Extend the measured range before interpreting either value | `NOT_SATURATED` |
+| Highest concentration < 10 × *K*<sub>d</sub> | The estimate of *B*<sub>max</sub> is unstable, and the confidence interval on *K*<sub>d</sub> widens as well | `WEAKLY_SATURATED` |
 | Data points < 2 × estimated parameters | Not enough information; confidence intervals are indicative only (fixed parameters are not counted) | `FEW_POINTS` |
-| Fewer than two points between 25% and 75% occupancy (*K*<sub>d</sub>/3 to 3 × *K*<sub>d</sub> at a slope of 1) | The inflection point of the curve is underdetermined; adding points here improves the estimate the most | `NO_POINTS_NEAR_KD` |
+| Fewer than two points near *K*<sub>d</sub> (*K*<sub>d</sub>/3 to 3 × *K*<sub>d</sub>) | The inflection point of the curve is underdetermined; adding points here improves the estimate the most | `NO_POINTS_NEAR_KD` |
 | Lowest nonzero concentration > *K*<sub>d</sub> | Every titrated point sits on the saturated side; *K*<sub>d</sub> is set by extrapolation and should not be reported to extra significant figures | `KD_EXTRAPOLATED` |
-| No points at or below 9% occupancy (*K*<sub>d</sub>/10 at a slope of 1) | baseline is estimated together with the curve, which can shift *B*<sub>max</sub> | `NO_LOW_CONC` |
+| No points at or below *K*<sub>d</sub>/10 | baseline is estimated together with the curve, which can shift *B*<sub>max</sub> | `NO_LOW_CONC` |
 | Receptor concentration > *K*<sub>d</sub>/10 | Ligand depletion causes *K*<sub>d</sub> to be overestimated and steepens the curve, so a Hill coefficient does not measure cooperativity. Fit direct binding with `tight_binding`, which is exempt from this check, and correct a displacement IC<sub>50</sub> with `ki_from_ic50` | `LIGAND_DEPLETION` |
 | The confidence interval of the Hill coefficient *n* is undetermined | The residuals leave no scatter from which to determine a direction, or a side is undetermined; cooperativity cannot be judged | `HILL_N_UNDETERMINED` |
 | The confidence interval of the Hill coefficient *n* contains 1 | Cooperativity cannot be claimed | `HILL_N_INCLUDES_ONE` |
@@ -308,10 +308,6 @@ are detected automatically; branch on `Diagnostic.code`.
 | Amplitude shared in a global fit rescues an unsaturated dataset | Sharing rendered an otherwise unidentifiable estimate identifiable; not a problem | `SHARED_AMPLITUDE_IDENTIFIES_LOCATION` |
 | Amplitude free in a global fit with an unsaturated dataset | Consider sharing the amplitude if the maximum signal is common across datasets | `UNSHARED_AMPLITUDE` |
 
-- The occupancy thresholds follow the fitted slope of `hill` and `ic50`. At slope *n*
-  each multiple of *K*<sub>d</sub> in the table is raised to the power 1/*n*, so 75%
-  occupancy lies at 3<sup>1/*n*</sup> × *K*<sub>d</sub>. `tight_binding` uses the
-  thresholds for a slope of 1.
 - Fixing the amplitude, or sharing it in a global fit with a dataset whose highest
   concentration reaches its *K*<sub>d</sub>, suppresses `NOT_SATURATED` and
   `WEAKLY_SATURATED`. Datasets that all stop short of *K*<sub>d</sub> keep the warning,
@@ -320,6 +316,11 @@ are detected automatically; branch on `Diagnostic.code`.
 - When a confidence interval cannot be computed, it is reported as undetermined with the
   reason; no value is substituted. The point estimate is still returned.
 - `ki_from_ic50` raises a `UserWarning` instead of a diagnostic.
+- The multiples of *K*<sub>d</sub> in the placement checks hold for a slope of 1. They
+  stand for occupancy (25% at *K*<sub>d</sub>/3, 75% at 3 × *K*<sub>d</sub>, 91% at
+  10 × *K*<sub>d</sub>, and 9% at *K*<sub>d</sub>/10), so at the fitted slope *n* of
+  `hill` and `ic50` each multiple is raised to the power 1/*n*. `tight_binding` uses the
+  multiples for a slope of 1.
 
 ### Statistics
 
