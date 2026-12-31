@@ -498,7 +498,10 @@ def _diagnose_coded(
 
     msgs: list[DiagnosticCode] = []
     cmax = float(conc.max())
-    cmin = float(conc.min())
+    # A blank sits at the baseline rather than on the saturated side, so the lowest titrated concentration is the
+    # lowest nonzero one.
+    titrated = conc[conc > 0]
+    cmin = float(titrated.min()) if titrated.size else 0.0
     n_points = len(conc)
     # Fixed parameters are not counted (the same counting as the degrees of freedom in `fit_global`).
     # A shared parameter costs less than one parameter, but is counted as a whole one to stay on the safe side.
@@ -552,22 +555,33 @@ def _diagnose_coded(
             msgs.append(DiagnosticCode.PARAM_AT_BOUND)
             break
 
-    if cmax < 3 * loc:
+    # The placement checks are thresholds on fractional occupancy, written as multiples of the location for a slope
+    # of 1: 3 times the location is 75% occupancy, 10 times is 91%, and a tenth is 9%. A curve of slope n reaches the
+    # same occupancy at the multiple raised to the power 1/n.
+    slope = abs(float(params[model.exponent])) if model.exponent is not None else 1.0
+    if not (np.isfinite(slope) and slope > 0):
+        slope = 1.0
+
+    def multiple(factor: float) -> float:
+        with np.errstate(over="ignore"):
+            return float(np.power(factor, 1.0 / slope))
+
+    if cmax < multiple(3.0) * loc:
         msgs.append(DiagnosticCode.NOT_SATURATED)
-    elif cmax < 10 * loc:
+    elif cmax < multiple(10.0) * loc:
         msgs.append(DiagnosticCode.WEAKLY_SATURATED)
 
     if n_points < 2 * n_estimated:
         msgs.append(DiagnosticCode.FEW_POINTS)
 
-    near = int(np.count_nonzero((conc > loc / 3) & (conc < loc * 3)))
+    near = int(np.count_nonzero((conc > loc / multiple(3.0)) & (conc < loc * multiple(3.0))))
     if near < 2:
         msgs.append(DiagnosticCode.NO_POINTS_NEAR_KD)
 
     if cmin > loc:
         msgs.append(DiagnosticCode.KD_EXTRAPOLATED)
 
-    if model.baseline is not None and not np.any(conc <= loc / 10):
+    if model.baseline is not None and not np.any(conc <= loc / multiple(10.0)):
         msgs.append(DiagnosticCode.NO_LOW_CONC)
 
     # A model that declares a receptor role already solves the depletion, so recommending one would be

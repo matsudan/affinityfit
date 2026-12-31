@@ -293,7 +293,7 @@ are detected automatically; branch on `Diagnostic.code`.
 | Highest concentration < 10 × *K*<sub>d</sub> | The estimate of *B*<sub>max</sub> is unstable, and the confidence interval on *K*<sub>d</sub> widens as well | `WEAKLY_SATURATED` |
 | Data points < 2 × estimated parameters | Not enough information; confidence intervals are indicative only (fixed parameters are not counted) | `FEW_POINTS` |
 | Fewer than two points near *K*<sub>d</sub> (*K*<sub>d</sub>/3 to 3 × *K*<sub>d</sub>) | The inflection point of the curve is underdetermined; adding points here improves the estimate the most | `NO_POINTS_NEAR_KD` |
-| Lowest concentration > *K*<sub>d</sub> | Every point sits on the saturated side; *K*<sub>d</sub> is set by extrapolation and should not be reported to extra significant figures | `KD_EXTRAPOLATED` |
+| Lowest nonzero concentration > *K*<sub>d</sub> | Every titrated point sits on the saturated side; *K*<sub>d</sub> is set by extrapolation and should not be reported to extra significant figures | `KD_EXTRAPOLATED` |
 | No points at or below *K*<sub>d</sub>/10 | baseline is estimated together with the curve, which can shift *B*<sub>max</sub> | `NO_LOW_CONC` |
 | Receptor concentration > *K*<sub>d</sub>/10 | Ligand depletion causes *K*<sub>d</sub> to be overestimated and steepens the curve, so a Hill coefficient does not measure cooperativity. Fit direct binding with `tight_binding`, which is exempt from this check, and correct a displacement IC<sub>50</sub> with `ki_from_ic50` | `LIGAND_DEPLETION` |
 | The confidence interval of the Hill coefficient *n* is undetermined | The residuals leave no scatter from which to determine a direction, or a side is undetermined; cooperativity cannot be judged | `HILL_N_UNDETERMINED` |
@@ -317,6 +317,11 @@ are detected automatically; branch on `Diagnostic.code`.
 - When a confidence interval cannot be computed, it is reported as undetermined with the
   reason; no value is substituted. The point estimate is still returned.
 - `ki_from_ic50` raises a `UserWarning` instead of a diagnostic.
+- The multiples of *K*<sub>d</sub> in the placement checks hold for a slope of 1. They
+  stand for occupancy (25% at *K*<sub>d</sub>/3, 75% at 3 × *K*<sub>d</sub>, 91% at
+  10 × *K*<sub>d</sub>, and 9% at *K*<sub>d</sub>/10), so at the fitted slope *n* of
+  `hill` and `ic50` each multiple is raised to the power 1/*n*. `tight_binding` uses the
+  multiples for a slope of 1.
 
 ### Statistics
 
