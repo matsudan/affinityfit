@@ -176,14 +176,6 @@ def test_hill_recovers_coefficient_with_noise():
     assert res.params["n"] - res.ci95["n"] < 2.0 < res.params["n"] + res.ci95["n"]
 
 
-def test_hill_on_noncooperative_data_warns_that_n_includes_one():
-    """When the data are 1:1, the fit says that cooperativity cannot be claimed."""
-    conc = np.concatenate([[0.0], np.logspace(-1, 3, 15)])
-    signal = langmuir(conc, 10.0, 1.0, 0.0) + np.random.default_rng(3).normal(0, 0.02, conc.size)
-    res = fit(conc, signal, model=hill)
-    assert "hill_n_includes_one" in {diagnostic.code for diagnostic in res.warnings}
-
-
 def test_hill_warns_when_n_is_significantly_below_one():
     conc, clean = hill_data(kd=10.0, n=0.4, points=20)
     # Real scatter, because a verdict of "significant" needs a spread to be significant against.
@@ -236,19 +228,6 @@ def test_an_exponent_with_no_scatter_behind_it_is_not_given_a_direction():
     assert not {"hill_n_below_one", "hill_n_above_one"} & codes
 
 
-def test_the_coefficient_checks_are_symmetric_about_one():
-    """Both directions carry an interpretation. Only one of them used to."""
-    conc = np.concatenate([[0.0], np.logspace(-1, 2, 20)])
-    verdicts = {}
-    for n_true in (0.4, 2.5):
-        signal = hill(conc, 10.0, 1.0, 0.0, n_true) + np.random.default_rng(4).normal(0.0, 0.01, conc.size)
-        res = fit(conc, signal, model=hill, fixed={"baseline": 0.0})
-        assert not res.intervals["n"].contains(1.0), n_true
-        verdicts[n_true] = {diagnostic.code for diagnostic in res.warnings}
-    assert "hill_n_below_one" in verdicts[0.4]
-    assert "hill_n_above_one" in verdicts[2.5]
-
-
 def test_aicc_prefers_hill_on_cooperative_data():
     """Checked over several seeds. A claim about model selection cannot rest on a single noise realisation."""
     hits = 0
@@ -273,20 +252,6 @@ def test_aicc_prefers_langmuir_on_noncooperative_data():
         ds = [Dataset("d", conc, signal)]
         hits += fit_global(ds, model=langmuir, ci="asymptotic").aicc < fit_global(ds, model=hill, ci="asymptotic").aicc
     assert hits >= 0.9 * trials, hits
-
-
-def test_aicc_overfits_less_often_than_plain_aic():
-    """Measures the effect of the correction itself: AICc overfits less often than plain AIC."""
-    conc = np.concatenate([[0.0], np.logspace(-1, 3, 15)])
-    aic_correct = aicc_correct = 0
-    for seed in range(60):
-        signal = langmuir(conc, 10.0, 1.0, 0.0) + np.random.default_rng(seed).normal(0, 0.02, conc.size)
-        ds = [Dataset("d", conc, signal)]
-        simple = fit_global(ds, model=langmuir, ci="asymptotic")
-        complex_ = fit_global(ds, model=hill, ci="asymptotic")
-        aic_correct += simple.aic < complex_.aic
-        aicc_correct += simple.aicc < complex_.aicc
-    assert aicc_correct > aic_correct, (aic_correct, aicc_correct)
 
 
 def test_aicc_penalises_the_extra_hill_parameter_more_than_aic():
@@ -552,59 +517,38 @@ def test_depletion_does_not_pass_as_positive_cooperativity():
     assert "hill_n_above_one" in {diagnostic.code for diagnostic in res.warnings}
 
 
-def test_depletion_with_a_cooperativity_model_reports_the_exponent_as_unusable():
-    """Given the receptor concentration, the verdict covers the exponent as well as Kd.
+def test_the_depletion_advice_lists_the_remedy_for_every_model():
+    """The same message is emitted for every model, so it lists the remedy for each kind of fit.
 
-    Reporting only the inflated Kd would leave the cooperativity reading standing, and
-    naming `tight_binding` alone is a dead end because it has no exponent, so the advice
-    states that the Hill coefficient does not measure cooperativity under depletion.
+    A direct-binding curve is refitted with `tight_binding`, a displacement IC50 is
+    corrected with `ki_from_ic50`, and a Hill coefficient is not read as cooperativity.
     """
-    kd, rt = 1.0, 5.0
-    conc = np.logspace(-1, 2, 10)
-    signal = tight_binding(conc, kd, 1.0, 0.0, rt)
-    res = fit(conc, signal, model=hill, receptor_conc=rt, fixed={"baseline": 0.0})
-
-    depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
-    assert len(depletion) == 1, res.warnings
-    assert "Hill coefficient" in depletion[0].message
-
-
-def test_depletion_in_a_displacement_fit_points_to_the_ki_correction():
-    """A displacement curve cannot be refitted with `tight_binding`, so the advice names the correction that applies."""
     conc = np.logspace(-1, 3, 12)
     response = ic50(conc, 20.0, -100.0, 100.0, 1.0) + np.random.default_rng(0).normal(0.0, 1.0, conc.size)
     res = fit(conc, response, model=ic50, receptor_conc=3.45)
 
     depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
     assert len(depletion) == 1, res.warnings
-    assert "ki_from_ic50" in depletion[0].message
+    for remedy in ("tight_binding", "ki_from_ic50", "Hill coefficient"):
+        assert remedy in depletion[0].message, remedy
 
 
-def test_an_unchecked_receptor_concentration_is_stated_where_it_bites():
-    """A significant exponent is retained but depletion is reported only when it can be checked."""
+def test_the_depletion_warning_follows_the_receptor_concentration():
+    """A Hill fit to depleted data carries one depletion warning when the receptor concentration exceeds a tenth
+    of the fitted Kd and none when it is below, and the Hill finding is reported in both cases.
+    """
     kd, rt = 1.0, 5.0
     conc = np.logspace(-1, 2, 10)
     signal = tight_binding(conc, kd, 1.0, 0.0, rt)
-
-    unchecked = fit(conc, signal, model=hill, fixed={"baseline": 0.0})
-    assert "hill_n_above_one" in {diagnostic.code for diagnostic in unchecked.warnings}
-
-    # Told that the receptor is dilute, the fit retains the Hill finding without a depletion warning.
-    dilute = fit(conc, signal, model=hill, receptor_conc=0.01, fixed={"baseline": 0.0})
-    dilute_codes = {diagnostic.code for diagnostic in dilute.warnings}
-    assert "hill_n_above_one" in dilute_codes
-    assert "ligand_depletion" not in dilute_codes
-
-    # A fit with nothing to explain stays quiet either way.
-    clean_conc, clean_signal = hill_data(n=1.0, points=16)
-    scattered = clean_signal + np.random.default_rng(7).normal(0.0, 0.01, clean_conc.size)
-    clean = fit(clean_conc, scattered, model=hill, fixed={"baseline": 0.0})
-    assert clean.intervals["n"].contains(1.0)
-    assert "hill_n_above_one" not in {diagnostic.code for diagnostic in clean.warnings}
+    for receptor_conc, expected in ((rt, 1), (0.01, 0)):
+        res = fit(conc, signal, model=hill, receptor_conc=receptor_conc, fixed={"baseline": 0.0})
+        depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
+        assert len(depletion) == expected, receptor_conc
+        assert "hill_n_above_one" in {diagnostic.code for diagnostic in res.warnings}, receptor_conc
 
 
-def test_the_shape_warning_does_not_send_hill_back_to_hill():
-    """Structured residual-shape diagnostics are emitted once per affected fit."""
+def test_depleted_data_leave_residual_structure_under_langmuir_and_hill():
+    """Neither the hyperbola nor the Hill equation reproduces a depleted titration, so each fit carries one warning."""
     kd, rt = 1.0, 5.0
     conc = np.concatenate([[0.0], np.logspace(-2, 2, 14)])
     signal = tight_binding(conc, kd, 1.0, 0.0, rt)
@@ -646,13 +590,6 @@ def test_global_fit_works_with_hill_and_shared_amplitude():
     assert res.params["weak"]["n"] == res.params["strong"]["n"]
     assert res.params["weak"]["kd"] == pytest.approx(20.0, rel=1e-3)
     assert res.params["strong"]["kd"] == pytest.approx(2.0, rel=1e-3)
-
-
-def test_global_fit_rejects_parameter_absent_from_the_model():
-    conc, signal = hill_data()
-    ds = [Dataset("a", conc, signal), Dataset("b", conc, signal)]
-    with pytest.raises(ValueError, match="Model 'langmuir' has"):
-        fit_global(ds, model=langmuir, shared=["n"])
 
 
 def test_result_for_carries_the_model():

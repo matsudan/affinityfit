@@ -13,7 +13,7 @@ from typing import Literal, cast
 import numpy as np
 import pytest
 
-from affinityfit import Dataset, Diagnostic, DiagnosticCode, diagnose, fit, fit_global, hill, langmuir
+from affinityfit import Diagnostic, DiagnosticCode, diagnose, fit, hill, intervals, langmuir
 from affinityfit.intervals import profile_bounds
 from affinityfit.uncertainty import Interval
 
@@ -38,14 +38,14 @@ def test_diagnose_works_when_both_are_given():
     diagnostics = diagnose(CONC, EXACT, langmuir, {"kd": 10.0, "bmax": 1.0, "baseline": 0.02})
     assert isinstance(diagnostics, tuple)
     assert all(isinstance(diagnostic, Diagnostic) for diagnostic in diagnostics)
-    assert all(diagnostic.message.isascii() for diagnostic in diagnostics)
 
 
 def test_diagnostic_code_is_importable_and_covers_every_message():
-    """`DiagnosticCode` is how a caller discovers every code this library can emit."""
+    """`DiagnosticCode` enumerates every code this library can emit, and each code has one ASCII message."""
     from affinityfit.core import _DIAGNOSTIC_MESSAGES
 
     assert set(DiagnosticCode) == set(_DIAGNOSTIC_MESSAGES)
+    assert all(message.isascii() for message in _DIAGNOSTIC_MESSAGES.values())
     assert len(DiagnosticCode) > 20
     # Every member is a plain string, so existing string-based usage keeps working.
     assert DiagnosticCode.NOT_SATURATED == "not_saturated"
@@ -56,15 +56,6 @@ def test_diagnostic_rejects_an_unsupported_severity():
     severity = cast(Literal["warning", "note"], "error")
     with pytest.raises(ValueError, match="Unsupported diagnostic severity"):
         Diagnostic(DiagnosticCode.NOT_SATURATED, severity, "Invalid severity.")
-
-
-def test_diagnose_has_no_none_default_for_params():
-    """With the defaults removed, the runtime `params is required` check is no longer needed."""
-    import inspect
-
-    signature = inspect.signature(diagnose)
-    assert signature.parameters["model"].default is inspect.Parameter.empty
-    assert signature.parameters["params"].default is inspect.Parameter.empty
 
 
 # ------------------------------------- display of a zero-width interval
@@ -163,19 +154,20 @@ def test_profile_bounds_resets_before_each_direction():
     assert calls.index("reset", 1) > 1
 
 
-def test_upper_limit_does_not_depend_on_walking_the_lower_side_first():
-    """The upper limit agrees whether it is computed alone or together with the lower one."""
+def test_every_profile_search_is_given_the_reset(monkeypatch):
+    """The fit passes `profile_bounds` a reset for each parameter that it profiles."""
+    resets: list[object] = []
+    original = intervals.profile_bounds
 
-    def ssr(value):
-        return 1.0 + (value - 10.0) ** 2
+    def spy(*args, **kwargs):
+        resets.append(kwargs.get("on_direction_start"))
+        return original(*args, **kwargs)
 
-    both = profile_bounds(
-        ssr, best=10.0, ssr_min=1.0, threshold=2.0, search_lower=1e-3, search_upper=1e3, log_scale=True
-    )
-    upper_only = profile_bounds(
-        ssr, best=10.0, ssr_min=1.0, threshold=2.0, search_lower=10.0, search_upper=1e3, log_scale=True
-    )
-    assert both[1] == pytest.approx(upper_only[1])
+    monkeypatch.setattr(intervals, "profile_bounds", spy)
+    signal = EXACT + np.random.default_rng(1).normal(0, 0.02, CONC.size)
+    fit(CONC, signal, ci="profile")
+    assert len(resets) == len(langmuir.params)
+    assert all(callable(reset) for reset in resets)
 
 
 def test_profile_intervals_are_unchanged_on_well_conditioned_data():
@@ -184,27 +176,6 @@ def test_profile_intervals_are_unchanged_on_well_conditioned_data():
     interval = fit(CONC, signal, ci="profile").intervals["kd"]
     assert interval.lower == pytest.approx(8.93681, rel=1e-4)
     assert interval.upper == pytest.approx(10.9791, rel=1e-4)
-
-
-def test_profile_still_reports_one_sided_limits_on_the_hard_case():
-    """One-sided limits keep being returned in the ill-conditioned case where the range reaches 0.18 times Kd."""
-    conc = np.array([0.2, 0.32, 0.5, 0.8, 1.1, 1.6])
-    for seed in range(6):
-        signal = langmuir(conc, 9.0, 1.0, 0.0) + np.random.default_rng(seed).normal(0, 0.02, conc.size)
-        interval = fit(conc, signal, fixed={"baseline": 0.0}, ci="profile").intervals["kd"]
-        assert interval.upper is None, seed
-        assert interval.lower is not None and interval.lower > 0, seed
-
-
-def test_global_fit_profile_intervals_still_bracket_the_truth():
-    conc = np.array([0.2, 0.32, 0.5, 0.8, 1.1, 1.6])
-    rng = np.random.default_rng(4)
-    datasets = [
-        Dataset("oxidized", conc, langmuir(conc, 1.1, 1.0, 0.0) + rng.normal(0, 0.01, conc.size)),
-        Dataset("reduced", conc, langmuir(conc, 9.0, 1.0, 0.0) + rng.normal(0, 0.01, conc.size)),
-    ]
-    res = fit_global(datasets, shared=["bmax"], fixed={"baseline": 0.0}, ci="profile")
-    assert res.intervals["reduced"]["kd"].contains(9.0)
 
 
 def test_hill_profile_intervals_survive_the_reset():

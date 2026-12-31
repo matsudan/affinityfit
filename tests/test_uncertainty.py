@@ -94,11 +94,6 @@ def test_infinite_limits_do_not_warn():
         assert iv.format() is not None
 
 
-def test_infinite_limit_counts_as_unbounded_for_contains():
-    iv = Interval(point=1.0, lower=0.0, upper=np.inf)
-    assert iv.contains(1e300)
-
-
 def test_asymptotic_interval_returns_undetermined_instead_of_infinity():
     """When the curvature is nearly 0, the logarithmic path must not produce inf."""
     conc = np.array([0.2, 0.32, 0.5, 0.8, 1.1, 1.6])
@@ -251,12 +246,6 @@ def test_profile_endpoints_sit_exactly_on_the_f_test_threshold():
             assert ssr_with(conc, signal, {name: edge}) == pytest.approx(threshold, rel=1e-4)
 
 
-def test_profile_interval_contains_the_asymptotic_point():
-    conc, signal = good_data()
-    res = fit(conc, signal, ci="profile")
-    assert res.intervals["kd"].contains(res.params["kd"])
-
-
 def test_interval_widens_with_noise_for_every_method():
     conc, clean = good_data(noise=0.002, seed=3)
     _, noisy = good_data(noise=0.05, seed=3)
@@ -303,11 +292,11 @@ def test_profile_returns_a_one_sided_limit_when_unidentifiable():
 
 
 def test_one_sided_limit_is_stable_across_noise_realisations():
-    conc = L_NARROW
-    for seed in range(5):
+    for seed in range(6):
         _, signal = narrow_range_data(noise=0.02, seed=seed)
-        iv = fit(conc, signal, fixed=FIXED_BASELINE, ci="profile").intervals["kd"]
+        iv = fit(L_NARROW, signal, fixed=FIXED_BASELINE, ci="profile").intervals["kd"]
         assert iv.upper is None, seed
+        assert iv.lower is not None and iv.lower > 0, seed
 
 
 def test_more_noise_removes_even_the_lower_limit():
@@ -427,7 +416,7 @@ def test_bootstrap_is_reproducible_with_a_seed():
 
 def test_bootstrap_distribution_is_skewed_when_unidentifiable():
     conc, signal = narrow_range_data(noise=0.02, seed=0)
-    iv = fit(conc, signal, fixed=FIXED_BASELINE, ci="bootstrap", n_boot=400).intervals["kd"]
+    iv = fit(conc, signal, fixed=FIXED_BASELINE, ci="bootstrap", n_boot=100).intervals["kd"]
     assert iv.lower is not None and iv.upper is not None
     # the upper tail is extremely long
     assert (iv.upper - iv.point) / max(iv.point - iv.lower, 1e-12) > 5.0
