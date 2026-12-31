@@ -18,7 +18,8 @@ Three methods are available, and they answer different questions.
     Resamples the data and refits, giving the distribution of the estimate without
     assuming a shape for it. This matches how errors are usually reported in this
     field, from repeated experiments. With replicate measurements the resampling is
-    over replicates; without them it falls back to resampling residuals.
+    over replicates and the limits are percentiles of the refitted values; without
+    them it falls back to resampling residuals, and each resample is studentised.
 """
 
 from __future__ import annotations
@@ -51,8 +52,8 @@ def _finite(value: float | None) -> float | None:
     return value
 
 
-# Fewest successful bootstrap samples needed to form a percentile interval. The 2.5 / 97.5 percentiles are
-# estimated from the tails, so with fewer samples than this the ends of the interval rest on a few points.
+# Fewest successful bootstrap samples needed to form an interval. The 2.5 / 97.5 percentiles are estimated
+# from the tails, so with fewer samples than this the ends of the interval rest on a few points.
 MIN_BOOTSTRAP_SAMPLES = 100
 
 # How many multiples of the measured range to search over. A half-saturation constant beyond 1000 times

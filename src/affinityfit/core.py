@@ -83,12 +83,8 @@ _DIAGNOSTIC_MESSAGES: dict[DiagnosticCode, str] = {
     DiagnosticCode.RANK_DEFICIENT_JACOBIAN: (
         "The Jacobian is rank-deficient, so the data cannot identify all parameter combinations."
     ),
-    DiagnosticCode.BOOTSTRAP_INSUFFICIENT_SAMPLES: (
-        "Too few bootstrap resamples converged to form a percentile interval."
-    ),
-    DiagnosticCode.BOOTSTRAP_FAILURES: (
-        "Some bootstrap resamples did not converge, so the interval may be too narrow."
-    ),
+    DiagnosticCode.BOOTSTRAP_INSUFFICIENT_SAMPLES: "Too few bootstrap refits succeeded to form an interval.",
+    DiagnosticCode.BOOTSTRAP_FAILURES: "Some bootstrap refits failed, so the interval may be too narrow.",
     DiagnosticCode.SHARED_AMPLITUDE_IDENTIFIES_LOCATION: (
         "Sharing the amplitude makes this otherwise unsaturated dataset identifiable."
     ),

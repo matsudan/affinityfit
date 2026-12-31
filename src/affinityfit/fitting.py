@@ -220,13 +220,42 @@ def _finite_median(values: Sequence[float]) -> float:
     return lower + (upper - lower) / 2.0
 
 
+def _power_of_two(magnitude: float) -> float:
+    """The power of two nearest a positive magnitude, or 1 when there is none.
+
+    Dividing by a power of two is exact in floating point, so a fit that reproduces
+    the data exactly still does so after the change of variable.
+    """
+    if not (magnitude > 0.0 and math.isfinite(magnitude)):
+        return 1.0
+    return math.ldexp(1.0, round(math.log2(magnitude)))
+
+
+def _signal_scale(datasets: Sequence[Dataset]) -> float:
+    """A magnitude in the unit of the signal: its largest range within one dataset."""
+    observed = [dataset.observed for dataset in datasets]
+    spread = max(float(np.ptp(values)) for values in observed)
+    if spread > 0.0:
+        return _power_of_two(spread)
+    return _power_of_two(max(float(np.abs(values).max()) for values in observed))
+
+
+def _conc_scale(datasets: Sequence[Dataset]) -> float:
+    """A magnitude in the unit of the concentration: the highest one measured."""
+    return _power_of_two(max(float(dataset.conc.max()) for dataset in datasets))
+
+
 class _ParameterLayout:
-    """Parameter bookkeeping: free/shared/fixed slot assignment and the log-scale change of variable.
+    """Parameter bookkeeping: free/shared/fixed slot assignment and the change of variable for the optimiser.
+
+    The optimiser works with the base-10 logarithm of each logarithmic slot and with
+    every other slot divided by its entry in `slot_scales`, a magnitude in the unit of
+    that parameter taken from the data.
 
     A fixed parameter gets no slot, a shared one a single slot, and a free one one
     slot per dataset. Once built, this holds no reference to the datasets
-    themselves; only what the layout needed from them (an initial guess and a
-    weight per point) is kept.
+    themselves; only what the layout needed from them (an initial guess, a weight
+    per point, and the scales of the signal and the concentration) is kept.
     """
 
     def __init__(
@@ -285,6 +314,27 @@ class _ParameterLayout:
         scale = float(np.exp(np.mean(np.log(raw))))
         self.point_weights = [values / scale for values in weights]
 
+        # The optimiser stops on absolute tolerances for its gradient and its step, which carry the units of the
+        # signal and of the parameters. The residuals are therefore divided by a scale of the measured signal, and
+        # every linear parameter in the unit of the signal (the amplitude and the baseline) or of the concentration
+        # (the receptor, and a location that is not logarithmic) by a scale of that unit, so that a fit solves the
+        # same dimensionless problem whatever units the data were recorded in. A logarithmic parameter needs no
+        # scale, since a change of unit only shifts it.
+        self.signal_scale = _signal_scale(datasets)
+        conc_scale = _conc_scale(datasets)
+        unit_of = {model.amplitude: self.signal_scale, model.location: conc_scale}
+        if model.baseline is not None:
+            unit_of[model.baseline] = self.signal_scale
+        if model.receptor is not None:
+            unit_of[model.receptor] = conc_scale
+        self.slot_scales = np.array(
+            [
+                1.0 if log_scale else unit_of.get(name, 1.0)
+                for name, log_scale in zip(self.slot_param, self.log_slots, strict=True)
+            ],
+            dtype=float,
+        )
+
     def slot_of(self, param: str, dataset_index: int) -> int:
         pos = self.slots[param]
         return pos[0] if len(pos) == 1 else pos[dataset_index]
@@ -304,6 +354,8 @@ class _ParameterLayout:
         for position, j in enumerate(slots):
             if self.log_slots[j]:
                 out[position] = np.log10(max(float(x[j]), float(self.lower[j])))
+            else:
+                out[position] = float(x[j]) / self.slot_scales[j]
         return out
 
     def from_internal(self, values: NDArray[np.float64], slots: Sequence[int]) -> NDArray[np.float64]:
@@ -312,6 +364,8 @@ class _ParameterLayout:
         for position, j in enumerate(slots):
             if self.log_slots[j]:
                 out[position] = 10.0 ** float(np.clip(values[position], -_LOG_PARAMETER_LIMIT, _LOG_PARAMETER_LIMIT))
+            else:
+                out[position] = float(values[position]) * self.slot_scales[j]
         return out
 
     def internal_bounds(self, slots: Sequence[int]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -323,6 +377,9 @@ class _ParameterLayout:
                 lower[position] = max(np.log10(self.lower[j]), -_LOG_PARAMETER_LIMIT)
                 bound = np.log10(self.upper[j]) if np.isfinite(self.upper[j]) else _LOG_PARAMETER_LIMIT
                 upper[position] = min(bound, _LOG_PARAMETER_LIMIT)
+            else:
+                lower[position] /= self.slot_scales[j]
+                upper[position] /= self.slot_scales[j]
         return lower, upper
 
 
@@ -430,9 +487,11 @@ class _Problem:
     ) -> tuple[NDArray[np.float64], float, NDArray[np.float64] | None]:
         """Solve, optionally with some slots pinned and/or resampled signals.
 
-        Values passed in and returned are always in original parameter space; the
-        logarithmic change of variable is confined to this method. The Jacobian,
-        however, is with respect to the optimiser's variables, which
+        Values passed in and returned are always in original parameter space, and the
+        residual sum of squares is in the unit of the signal; the change of variable
+        described on `_ParameterLayout` is confined to this method. The Jacobian is
+        that of the residuals with respect to the base-10 logarithm of each
+        logarithmic slot and to the value of every other slot, which
         `intervals.asymptotic_intervals` accounts for.
 
         Returns:
@@ -461,8 +520,9 @@ class _Problem:
             raise ValueError(f"Model {self.model.name!r} produced a non-finite optimiser start.")
         self.residual(build(initial_free), signals)
 
+        scale = self.layout.signal_scale
         sol = least_squares(
-            lambda values: self.residual(build(values), signals),
+            lambda values: self.residual(build(values), signals) / scale,
             x0=initial_free,
             bounds=(lower, upper),
             x_scale="jac",
@@ -470,7 +530,10 @@ class _Problem:
         )
         if not sol.success:
             raise RuntimeError(f"Optimization did not converge: {sol.message}")
-        return build(sol.x), float(sol.fun @ sol.fun), (sol.jac if not pinned else None)
+        ssr = float(sol.fun @ sol.fun) * scale**2
+        if pinned:
+            return build(sol.x), ssr, None
+        return build(sol.x), ssr, sol.jac * (scale / self.layout.slot_scales)
 
 
 def _corrected_aic(aic: float, n_points: int, n_params: int) -> float:
@@ -571,7 +634,10 @@ def _select_intervals(
     ci: Method,
     n_boot: int,
     seed: int,
+    evaluations: Sequence[_DatasetEvaluation],
 ) -> tuple[list[Interval], int]:
+    if _no_residual_scatter(problem, evaluations, jac):
+        return [Interval(point=float(v), lower=float(v), upper=float(v), method=ci) for v in x], 0
     bootstrap_failures = 0
     if ci == "asymptotic":
         if jac is None:  # pragma: no cover - a solve without pinned slots always returns a Jacobian
@@ -613,6 +679,34 @@ def _evaluate_datasets(
             )
         )
     return evaluations
+
+
+# Residuals below this fraction of the range of the signal are what the optimiser leaves on data that the model
+# reproduces exactly, rather than a scatter from which a spread could be estimated.
+_NO_SCATTER_RTOL = 1e-6
+
+
+def _no_residual_scatter(
+    problem: _Problem,
+    evaluations: Sequence[_DatasetEvaluation],
+    jac: NDArray[np.float64] | None,
+) -> bool:
+    """Whether the fit reproduces every dataset to the precision of the optimiser.
+
+    An interval drawn from such residuals would only trace floating-point rounding, so
+    every interval is reported with zero width instead. A fit without degrees of
+    freedom or with a rank-deficient Jacobian is excluded, since its intervals are
+    undetermined rather than collapsed.
+    """
+    if problem.n_points - problem.n_slots < 1 or jac is None or _jacobian_rank(jac) < problem.n_slots:
+        return False
+    for evaluation in evaluations:
+        observed = evaluation.dataset.observed
+        scale = max(float(np.ptp(observed)), float(np.ptp(evaluation.fitted))) or float(np.abs(observed).max())
+        rms = float(np.sqrt(np.mean(evaluation.residuals**2)))
+        if rms > _NO_SCATTER_RTOL * scale:
+            return False
+    return True
 
 
 def _assemble_dataset_results(
@@ -791,7 +885,7 @@ def fit_global(
     Raises:
         ValueError: If the datasets, model initialisation or output, or shared/fixed
             specification is invalid, fewer total data points than estimated parameters
-            are given, or `n_boot` is too small to form a percentile interval.
+            are given, or `n_boot` is too small to form a bootstrap interval.
         RuntimeError: If the optimisation does not converge.
 
     Note:
@@ -803,7 +897,7 @@ def fit_global(
     shared_t, fixed_d = _validate(datasets, model, shared, fixed or {})
     if ci == "bootstrap" and n_boot < MIN_BOOTSTRAP_SAMPLES:
         raise ValueError(
-            f"n_boot={n_boot} is below the {MIN_BOOTSTRAP_SAMPLES} resamples a percentile "
+            f"n_boot={n_boot} is below the {MIN_BOOTSTRAP_SAMPLES} resamples a bootstrap "
             "interval needs; the fit would return no interval at all. Raise n_boot or use "
             "ci='profile'."
         )
@@ -812,8 +906,8 @@ def fit_global(
     if problem.n_points < problem.n_slots:
         raise ValueError(f"Only {problem.n_points} data point(s) for {problem.n_slots} estimated parameter(s).")
     x, ssr, jac = problem.solve()
-    slot_intervals, bootstrap_failures = _select_intervals(problem, x, ssr, jac, ci, n_boot, seed)
     evaluations = _evaluate_datasets(problem, x)
+    slot_intervals, bootstrap_failures = _select_intervals(problem, x, ssr, jac, ci, n_boot, seed, evaluations)
     params, intervals, r_squared_per, n_points_per = _assemble_dataset_results(problem, evaluations, slot_intervals, ci)
     r_squared, aic, aicc = _calculate_fit_metrics(problem, evaluations, ssr)
     fit_diagnostics, diagnostics_per, statistics_per = _collect_diagnostics(
