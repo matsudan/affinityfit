@@ -56,7 +56,9 @@ _DIAGNOSTIC_MESSAGES: dict[DiagnosticCode, str] = {
     ),
     DiagnosticCode.NO_LOW_CONC: "No sufficiently low-concentration measurement constrains the baseline.",
     DiagnosticCode.LIGAND_DEPLETION: (
-        "Ligand depletion can bias the fitted location; use tight_binding for this experiment."
+        "Ligand depletion raises the fitted location and steepens the curve: fit direct binding with tight_binding, "
+        "correct a displacement IC50 with ki_from_ic50 and receptor_conc, and do not read a Hill coefficient as "
+        "cooperativity."
     ),
     DiagnosticCode.HILL_N_UNDETERMINED: (
         "The Hill coefficient interval cannot support a conclusion about cooperativity."
