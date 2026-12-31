@@ -533,15 +533,18 @@ def test_the_depletion_advice_lists_the_remedy_for_every_model():
         assert remedy in depletion[0].message, remedy
 
 
-def test_a_dilute_receptor_concentration_raises_no_depletion_warning():
-    """With a receptor concentration below a tenth of the fitted Kd, the Hill finding is reported alone."""
+def test_the_depletion_warning_follows_the_receptor_concentration():
+    """A Hill fit to depleted data carries one depletion warning when the receptor concentration exceeds a tenth
+    of the fitted Kd and none when it is below, and the Hill finding is reported in both cases.
+    """
     kd, rt = 1.0, 5.0
     conc = np.logspace(-1, 2, 10)
     signal = tight_binding(conc, kd, 1.0, 0.0, rt)
-    dilute = fit(conc, signal, model=hill, receptor_conc=0.01, fixed={"baseline": 0.0})
-    dilute_codes = {diagnostic.code for diagnostic in dilute.warnings}
-    assert "hill_n_above_one" in dilute_codes
-    assert "ligand_depletion" not in dilute_codes
+    for receptor_conc, expected in ((rt, 1), (0.01, 0)):
+        res = fit(conc, signal, model=hill, receptor_conc=receptor_conc, fixed={"baseline": 0.0})
+        depletion = [diagnostic for diagnostic in res.warnings if diagnostic.code == "ligand_depletion"]
+        assert len(depletion) == expected, receptor_conc
+        assert "hill_n_above_one" in {diagnostic.code for diagnostic in res.warnings}, receptor_conc
 
 
 def test_depleted_data_leave_residual_structure_under_langmuir_and_hill():

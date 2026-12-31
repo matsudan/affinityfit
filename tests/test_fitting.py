@@ -443,8 +443,12 @@ def test_report_contains_dataset_names_and_markers():
 
 
 def test_rejects_unknown_parameter_name():
+    """Names are checked against the fitted model, so a parameter of another model is rejected as well."""
     with pytest.raises(ValueError, match="Unknown parameter name"):
         fit_global(two_state_datasets(), shared=["imax"])
+    # `n` is a parameter of hill but not of langmuir, the model fitted here.
+    with pytest.raises(ValueError, match="Unknown parameter name"):
+        fit_global(two_state_datasets(), shared=["n"])
 
 
 def test_rejects_shared_and_fixed_overlap():
